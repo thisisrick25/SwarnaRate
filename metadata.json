@@ -1,0 +1,6 @@
+{
+  "name": "SwarnaRate — India Gold Price Tracker",
+  "description": "Live India gold rate tracker across 24K, 22K, and 18K purities, 10+ major Indian cities, MCX benchmarks, GST jewellery calculator, and bullion portfolio analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
