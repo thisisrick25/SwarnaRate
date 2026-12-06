@@ -1,10 +1,10 @@
 import { NextRequest } from 'next/server';
-import { getLiveMarketSnapshot } from '@/lib/bullion-feed';
-import type { SellerComparisonData } from '@/lib/types';
+import { getLiveMarketSnapshot } from '@/lib/market-snapshot';
+import type { BullionMarketData } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-function metalSignature(data: SellerComparisonData): string {
+function buildMarketSignature(data: BullionMarketData): string {
   const sellerSig = data.sellers
     .map((s) => `${s.id}:${s.finalPrice}:${s.updatedAt}`)
     .join('|');
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
         if (closed) return;
         try {
           const snapshot = await getLiveMarketSnapshot(false);
-          const sig = `${metalSignature(snapshot.gold)}##${metalSignature(snapshot.silver)}`;
+          const sig = `${buildMarketSignature(snapshot.gold)}##${buildMarketSignature(snapshot.silver)}`;
           if (forceSend || sig !== lastSignature) {
             lastSignature = sig;
             sendEvent('snapshot', snapshot);

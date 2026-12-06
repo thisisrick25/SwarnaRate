@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getLiveMarketSnapshot, getLiveSellerData } from '@/lib/bullion-feed';
+import { getLiveGoldData } from '@/lib/gold-feed';
+import { getLiveMarketSnapshot } from '@/lib/market-snapshot';
 import { getLiveSilverData } from '@/lib/silver-feed';
 
 export const dynamic = 'force-dynamic';
@@ -10,7 +11,7 @@ export async function GET(request: NextRequest) {
     const metal = request.nextUrl.searchParams.get('metal');
 
     if (metal === 'gold') {
-      return NextResponse.json(await getLiveSellerData(force));
+      return NextResponse.json(await getLiveGoldData(force));
     }
     if (metal === 'silver') {
       return NextResponse.json(await getLiveSilverData(force));
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
     const message =
       err instanceof Error
         ? err.message
-        : 'Unable to load bullion seller prices.';
+        : 'Unable to load bullion market snapshot.';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

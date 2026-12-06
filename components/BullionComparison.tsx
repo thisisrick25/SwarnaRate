@@ -15,10 +15,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BullionMarketData,
   BullionMetal,
-  KaratPurity,
+  BullionPurity,
   SellerCategory,
-  SellerComparisonData,
 } from '@/lib/types';
 import {
   formatINR,
@@ -28,7 +28,7 @@ import {
 } from '@/lib/format';
 import McxInteractiveChart from './McxInteractiveChart';
 
-type KaratFilter = 'All' | KaratPurity;
+type PurityTab = 'All' | BullionPurity;
 type CategoryFilter = 'All' | SellerCategory;
 type SortField =
   | 'normalized'
@@ -38,13 +38,13 @@ type SortField =
   | 'name'
   | 'purityFineness';
 
-interface SellerComparisonProps {
-  data: SellerComparisonData;
+interface BullionComparisonProps {
+  data: BullionMarketData;
   mcxFlash: 'up' | 'down' | null;
   sellerFlashes: Record<string, 'up' | 'down'>;
 }
 
-const GOLD_PURITY_TABS: Array<{ id: KaratFilter; label: string; finenessLabel: string }> = [
+const GOLD_PURITY_TABS: Array<{ id: PurityTab; label: string; finenessLabel: string }> = [
   { id: '24K', label: '24K (999)', finenessLabel: '999' },
   { id: '22K', label: '22K (916)', finenessLabel: '916' },
   { id: '18K', label: '18K (750)', finenessLabel: '750' },
@@ -52,7 +52,7 @@ const GOLD_PURITY_TABS: Array<{ id: KaratFilter; label: string; finenessLabel: s
   { id: 'All', label: 'All Karats', finenessLabel: '999 eq.' },
 ];
 
-const SILVER_PURITY_TABS: Array<{ id: KaratFilter; label: string; finenessLabel: string }> = [
+const SILVER_PURITY_TABS: Array<{ id: PurityTab; label: string; finenessLabel: string }> = [
   { id: '999', label: '999 (Fine)', finenessLabel: '999' },
   { id: '925', label: '925 (Sterling)', finenessLabel: '925' },
   { id: 'All', label: 'All Purities', finenessLabel: '999 eq.' },
@@ -118,21 +118,21 @@ function escapeCsvCell(value: string | number | undefined | null): string {
   return str;
 }
 
-export default function SellerComparison({
+export default function BullionComparison({
   data,
   mcxFlash,
   sellerFlashes,
-}: SellerComparisonProps) {
+}: BullionComparisonProps) {
   const isSilver = data.metal === 'silver';
   const purityTabs = isSilver ? SILVER_PURITY_TABS : GOLD_PURITY_TABS;
   const sizeOptions = isSilver ? SILVER_SIZES : GOLD_SIZES;
 
-  const [karatFilter, setKaratFilter] = useState<KaratFilter>(
+  const [purityTab, setPurityTab] = useState<PurityTab>(
     isSilver ? '999' : '24K'
   );
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('All');
-  const [purityFilter, setPurityFilter] = useState<'All' | '999.9' | '999' | '995'>(
+  const [finenessFilter, setFinenessFilter] = useState<'All' | '999.9' | '999' | '995'>(
     'All'
   );
   const [sizeFilter, setSizeFilter] = useState<string>('All');
@@ -150,40 +150,40 @@ export default function SellerComparison({
     return () => clearInterval(id);
   }, []);
 
-  const useTargetKaratScale = karatFilter !== 'All';
+  const useStandardPurityScale = purityTab !== 'All';
   const activeNormalizedLabel =
-    purityTabs.find((k) => k.id === karatFilter)?.finenessLabel ?? '999';
+    purityTabs.find((k) => k.id === purityTab)?.finenessLabel ?? '999';
 
-  const getNormalizedPrice = (row: SellerComparisonData['sellers'][number]) =>
-    useTargetKaratScale ? row.per10gKarat : row.per10g999;
+  const getNormalizedPrice = (row: BullionMarketData['sellers'][number]) =>
+    useStandardPurityScale ? row.normalizedStandardUnit : row.normalizedPureUnit;
 
-  const karatScopeSellers = useMemo(() => {
-    if (karatFilter === 'All') return data.sellers;
-    return data.sellers.filter((s) => s.karat === karatFilter);
-  }, [data.sellers, karatFilter]);
+  const purityScopedSellers = useMemo(() => {
+    if (purityTab === 'All') return data.sellers;
+    return data.sellers.filter((s) => s.karat === purityTab);
+  }, [data.sellers, purityTab]);
 
   const activeMcx = useMemo(() => {
     let ratio = 1;
     let ltp = data.mcx.ltp;
     let subtitle = isSilver ? '999 Fine' : '24K · 999';
 
-    if (karatFilter === '22K') {
+    if (purityTab === '22K') {
       ratio = 0.916 / 0.999;
       ltp = data.mcx.parity22k;
       subtitle = '22K · 916 Parity';
-    } else if (karatFilter === '18K') {
+    } else if (purityTab === '18K') {
       ratio = 0.75 / 0.999;
       ltp = data.mcx.parity18k;
       subtitle = '18K · 750 Parity';
-    } else if (karatFilter === '14K') {
+    } else if (purityTab === '14K') {
       ratio = 0.585 / 0.999;
       ltp = data.mcx.parity14k;
       subtitle = '14K · 585 Parity';
-    } else if (karatFilter === '925') {
+    } else if (purityTab === '925') {
       ratio = 0.925 / 0.999;
       ltp = data.mcx.parity925 ?? Math.round(data.mcx.ltp * ratio);
       subtitle = '925 Sterling Parity';
-    } else if (karatFilter === 'All') {
+    } else if (purityTab === 'All') {
       subtitle = isSilver ? '999 Fine Eq.' : '999 Eq. Parity';
     }
 
@@ -207,7 +207,7 @@ export default function SellerComparison({
       subtitle,
       ratio,
     };
-  }, [data.mcx, karatFilter, isSilver]);
+  }, [data.mcx, purityTab, isSilver]);
 
   const activeGlobalParity = useMemo(() => {
     const gp = data.globalParity;
@@ -230,10 +230,10 @@ export default function SellerComparison({
   }, [data.globalParity, activeMcx.ratio, activeMcx.ltp]);
 
   const summaryStats = useMemo(() => {
-    const scoped = [...karatScopeSellers].sort((a, b) =>
-      karatFilter === 'All'
-        ? a.per10g999 - b.per10g999
-        : a.per10gKarat - b.per10gKarat
+    const scoped = [...purityScopedSellers].sort((a, b) =>
+      purityTab === 'All'
+        ? a.normalizedPureUnit - b.normalizedPureUnit
+        : a.normalizedStandardUnit - b.normalizedStandardUnit
     );
     const lowestOverall = scoped[0] ?? null;
     const lowestPhysical =
@@ -251,13 +251,13 @@ export default function SellerComparison({
 
     const spread =
       lowestOverall && highestOverall
-        ? (karatFilter === 'All'
-            ? highestOverall.per10g999 - lowestOverall.per10g999
-            : highestOverall.per10gKarat - lowestOverall.per10gKarat)
+        ? (purityTab === 'All'
+            ? highestOverall.normalizedPureUnit - lowestOverall.normalizedPureUnit
+            : highestOverall.normalizedStandardUnit - lowestOverall.normalizedStandardUnit)
         : 0;
 
     return { lowestOverall, lowestPhysical, medianMarkup, spread };
-  }, [karatScopeSellers, karatFilter]);
+  }, [purityScopedSellers, purityTab]);
 
   const filteredLogs = useMemo(() => {
     if (logFilter === 'errors') {
@@ -276,13 +276,13 @@ export default function SellerComparison({
     const targetGrams =
       sizeOptions.find((sz) => sz.id === sizeFilter)?.grams ?? null;
 
-    const list = karatScopeSellers.filter((s) => {
+    const list = purityScopedSellers.filter((s) => {
       if (category !== 'All' && s.category !== category) return false;
       if (
         !isSilver &&
-        karatFilter === '24K' &&
-        purityFilter !== 'All' &&
-        s.purityLabel !== purityFilter
+        purityTab === '24K' &&
+        finenessFilter !== 'All' &&
+        s.purityLabel !== finenessFilter
       ) {
         return false;
       }
@@ -301,8 +301,10 @@ export default function SellerComparison({
           : b.name.localeCompare(a.name);
       }
       if (sortField === 'normalized') {
-        const valA = karatFilter === 'All' ? a.per10g999 : a.per10gKarat;
-        const valB = karatFilter === 'All' ? b.per10g999 : b.per10gKarat;
+        const valA =
+          purityTab === 'All' ? a.normalizedPureUnit : a.normalizedStandardUnit;
+        const valB =
+          purityTab === 'All' ? b.normalizedPureUnit : b.normalizedStandardUnit;
         return sortDir === 'asc' ? valA - valB : valB - valA;
       }
       const diff = a[sortField] - b[sortField];
@@ -311,12 +313,12 @@ export default function SellerComparison({
 
     return sorted;
   }, [
-    karatScopeSellers,
-    karatFilter,
+    purityScopedSellers,
+    purityTab,
     isSilver,
     search,
     category,
-    purityFilter,
+    finenessFilter,
     sizeFilter,
     sizeOptions,
     sortField,
@@ -327,10 +329,10 @@ export default function SellerComparison({
     if (filteredSellers.length === 0) return 0;
     return Math.min(
       ...filteredSellers.map((s) =>
-        karatFilter === 'All' ? s.per10g999 : s.per10gKarat
+        purityTab === 'All' ? s.normalizedPureUnit : s.normalizedStandardUnit
       )
     );
-  }, [filteredSellers, karatFilter]);
+  }, [filteredSellers, purityTab]);
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -344,7 +346,7 @@ export default function SellerComparison({
   const resetFilters = () => {
     setSearch('');
     setCategory('All');
-    setPurityFilter('All');
+    setFinenessFilter('All');
     setSizeFilter('All');
     setSortField('normalized');
     setSortDir('asc');
@@ -397,7 +399,7 @@ export default function SellerComparison({
           row.grams,
           row.purityLabel,
           row.finalPrice,
-          row.goldValueAtMcx,
+          row.metalValueAtMcx,
           row.markupAmount,
           row.markupPct,
           row.gstAmount,
@@ -415,7 +417,7 @@ export default function SellerComparison({
     });
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     downloadFile(
-      `swarnarate-${data.metal}-${karatFilter.toLowerCase()}-${stamp}.csv`,
+      `swarnarate-${data.metal}-${purityTab.toLowerCase()}-${stamp}.csv`,
       '\uFEFF' + lines.join('\n'),
       'text/csv;charset=utf-8;'
     );
@@ -425,9 +427,9 @@ export default function SellerComparison({
     const payload = {
       exportedAt: new Date().toISOString(),
       metal: data.metal,
-      purityScope: karatFilter,
+      purityScope: purityTab,
       normalizedUnit: `${data.benchmarkUnitLabel} (${activeNormalizedLabel})`,
-      sseStreamEndpoint: '/api/gold/stream',
+      sseStreamEndpoint: '/api/bullion/stream',
       mcxBenchmark: {
         contract: data.mcx.contract,
         ltp: activeMcx.ltp,
@@ -450,7 +452,7 @@ export default function SellerComparison({
           purityFineness: row.purityFineness,
           purityLabel: row.purityLabel,
           finalPriceInr: row.finalPrice,
-          mcxValueInr: row.goldValueAtMcx,
+          mcxValueInr: row.metalValueAtMcx,
           markupAmountInr: row.markupAmount,
           markupPct: row.markupPct,
           gst3PctInr: row.gstAmount,
@@ -466,7 +468,7 @@ export default function SellerComparison({
     };
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     downloadFile(
-      `swarnarate-${data.metal}-${karatFilter.toLowerCase()}-${stamp}.json`,
+      `swarnarate-${data.metal}-${purityTab.toLowerCase()}-${stamp}.json`,
       JSON.stringify(payload, null, 2),
       'application/json;charset=utf-8;'
     );
@@ -475,7 +477,7 @@ export default function SellerComparison({
   const copySseSnippet = async (mode: 'url' | 'curl') => {
     const origin =
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-    const endpoint = `${origin}/api/gold/stream`;
+    const endpoint = `${origin}/api/bullion/stream`;
     const text =
       mode === 'url'
         ? endpoint
@@ -496,9 +498,9 @@ export default function SellerComparison({
   ).length;
   const waitingForOtherPurities =
     !isSilver &&
-    karatFilter !== '24K' &&
+    purityTab !== '24K' &&
     !data.otherPuritiesLoaded &&
-    karatScopeSellers.length === 0;
+    purityScopedSellers.length === 0;
 
   return (
     <div className="space-y-6">
@@ -541,11 +543,11 @@ export default function SellerComparison({
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setKaratFilter(tab.id);
-                  if (tab.id !== '24K') setPurityFilter('All');
+                  setPurityTab(tab.id);
+                  if (tab.id !== '24K') setFinenessFilter('All');
                 }}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  karatFilter === tab.id
+                  purityTab === tab.id
                     ? isSilver
                       ? 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs'
                       : 'bg-amber-600 text-white shadow-xs'
@@ -731,7 +733,7 @@ export default function SellerComparison({
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-3 text-xs">
               <div>
                 <p className="text-slate-500 dark:text-slate-400">
-                  Lowest ({karatFilter === 'All' ? '999 eq.' : karatFilter})
+                  Lowest ({purityTab === 'All' ? '999 eq.' : purityTab})
                 </p>
                 <p className="mt-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
                   {summaryStats.lowestOverall
@@ -812,7 +814,7 @@ export default function SellerComparison({
 
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mr-1">
-                {filteredSellers.length} of {karatScopeSellers.length} listings
+                {filteredSellers.length} of {purityScopedSellers.length} listings
               </span>
 
               <button
@@ -856,7 +858,7 @@ export default function SellerComparison({
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-mono text-slate-600 dark:text-slate-300">
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  GET /api/gold/stream
+                  GET /api/bullion/stream
                 </span>
                 <span aria-hidden="true" className="text-slate-400">
                   ·
@@ -916,7 +918,7 @@ export default function SellerComparison({
                 ))}
               </div>
 
-              {!isSilver && karatFilter === '24K' && (
+              {!isSilver && purityTab === '24K' && (
                 <div
                   role="group"
                   aria-label="Filter 24K fineness"
@@ -926,9 +928,9 @@ export default function SellerComparison({
                     <button
                       key={p}
                       type="button"
-                      onClick={() => setPurityFilter(p)}
+                      onClick={() => setFinenessFilter(p)}
                       className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        purityFilter === p
+                        finenessFilter === p
                           ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
@@ -967,7 +969,7 @@ export default function SellerComparison({
         {waitingForOtherPurities ? (
           <div className="py-12 px-4 text-center space-y-2">
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Loading live {karatFilter} Indian seller quotes...
+              Loading live {purityTab} Indian seller quotes...
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Quotes stream in automatically from live Indian bullion &amp; jeweller feeds.
@@ -1115,7 +1117,7 @@ export default function SellerComparison({
                         {formatINR(row.finalPrice)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                        {formatINR(row.goldValueAtMcx)}
+                        {formatINR(row.metalValueAtMcx)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">
                         <p className="text-slate-900 dark:text-slate-100">

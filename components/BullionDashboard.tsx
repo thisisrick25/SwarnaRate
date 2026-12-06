@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, ExternalLink, Github, Globe, Moon, Sun } from 'lucide-react';
 import type { BullionMarketSnapshot, BullionMetal } from '@/lib/types';
-import SellerComparison from './SellerComparison';
+import BullionComparison from './BullionComparison';
 
 const THEME_STORAGE_KEY = 'swarnarate_theme_v1';
 
@@ -39,7 +39,7 @@ function DashboardSkeleton() {
   );
 }
 
-export default function GoldDashboard() {
+export default function BullionDashboard() {
   const [isDark, setIsDark] = useState(false);
   const [activeMetal, setActiveMetal] = useState<BullionMetal>('gold');
 
@@ -173,7 +173,7 @@ export default function GoldDashboard() {
       if (eventSource) {
         eventSource.close();
       }
-      const es = new EventSource('/api/gold/stream');
+      const es = new EventSource('/api/bullion/stream');
       eventSource = es;
 
       es.addEventListener('snapshot', (event) => {
@@ -215,7 +215,7 @@ export default function GoldDashboard() {
       if (!document.hidden && active) {
         void (async () => {
           try {
-            const res = await fetch('/api/gold/sellers', { cache: 'no-store' });
+            const res = await fetch('/api/bullion/snapshot', { cache: 'no-store' });
             if (res.ok) {
               const payload = (await res.json()) as BullionMarketSnapshot;
               applySnapshot(payload);
@@ -365,7 +365,7 @@ export default function GoldDashboard() {
                 <span>Stream notice: {error} (reconnecting automatically)</span>
               </div>
             )}
-            <SellerComparison
+            <BullionComparison
               key={activeMetal}
               data={activeData}
               mcxFlash={mcxFlashes[activeMetal]}

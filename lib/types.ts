@@ -1,6 +1,6 @@
 export type BullionMetal = 'gold' | 'silver';
 
-export type KaratPurity = '24K' | '22K' | '18K' | '14K' | '999' | '925';
+export type BullionPurity = '24K' | '22K' | '18K' | '14K' | '999' | '925';
 
 export type SellerCategory =
   | 'Exchange / Vault'
@@ -13,18 +13,18 @@ export interface BullionSellerQuote {
   id: string;
   name: string;
   category: SellerCategory;
-  karat: KaratPurity;
+  karat: BullionPurity;
   product: string;
   grams: number;
   purityFineness: number;
   purityLabel: string;
   finalPrice: number;
-  goldValueAtMcx: number;
+  metalValueAtMcx: number;
   markupAmount: number;
   markupPct: number;
   gstAmount: number;
-  per10g999: number;
-  per10gKarat: number;
+  normalizedPureUnit: number;
+  normalizedStandardUnit: number;
   vsLowest: number;
   vsLowestPct: number;
   breakevenPct: number;
@@ -75,7 +75,7 @@ export interface GlobalParityData {
   updatedAt: number;
 }
 
-export interface SellerComparisonData {
+export interface BullionMarketData {
   metal: BullionMetal;
   benchmarkUnitGrams: number;
   benchmarkUnitLabel: string;
@@ -106,6 +106,6 @@ export interface SellerComparisonData {
 
 export interface BullionMarketSnapshot {
   fetchedAt: string;
-  gold: SellerComparisonData;
-  silver: SellerComparisonData;
+  gold: BullionMarketData;
+  silver: BullionMarketData;
 }

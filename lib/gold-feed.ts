@@ -4,15 +4,13 @@ import {
   type GlobalSpotSnapshot,
 } from '@/lib/global-parity';
 import { summarizeScraperStats } from '@/lib/scraper-telemetry';
-import { getLiveSilverData } from '@/lib/silver-feed';
 import type {
-  BullionMarketSnapshot,
+  BullionMarketData,
+  BullionPurity,
   BullionSellerQuote,
-  KaratPurity,
   McxTick,
   ScraperLogEntry,
   SellerCategory,
-  SellerComparisonData,
 } from '@/lib/types';
 
 interface DirectMcxInfo {
@@ -46,7 +44,7 @@ interface DirectGoldFeedPayload {
 interface PurityQuoteInput {
   name: string;
   category: SellerCategory;
-  karat: KaratPurity;
+  karat: BullionPurity;
   product: string;
   grams: number;
   purityFineness: number;
@@ -57,7 +55,7 @@ interface PurityQuoteInput {
 }
 
 interface CacheEntry {
-  data: SellerComparisonData;
+  data: BullionMarketData;
   expiresAt: number;
 }
 
@@ -79,8 +77,8 @@ const BROWSER_HEADERS: Record<string, string> = {
   'accept-language': 'en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7',
 };
 
-let sellerCache: CacheEntry | null = null;
-let inFlightPromise: Promise<SellerComparisonData> | null = null;
+let goldCache: CacheEntry | null = null;
+let goldInFlight: Promise<BullionMarketData> | null = null;
 
 let otherPuritiesCache: OtherPuritiesCache | null = null;
 let otherPuritiesInFlight: Promise<void> | null = null;
@@ -93,7 +91,7 @@ const REFINERY_NAMES = new Set([
   'Gujarat Gold Centre',
 ]);
 
-const KARAT_STANDARD_FINENESS: Record<KaratPurity, number> = {
+const KARAT_STANDARD_FINENESS: Record<BullionPurity, number> = {
   '24K': 0.999,
   '22K': 0.916,
   '18K': 0.75,
@@ -143,11 +141,11 @@ function isWithinParity(
   return norm999 >= mcxLtp * 0.9 && norm999 <= mcxLtp * 1.35;
 }
 
-function buildQuoteMetrics(params: {
+function buildGoldQuoteMetrics(params: {
   id: string;
   name: string;
   category: SellerCategory;
-  karat: KaratPurity;
+  karat: BullionPurity;
   product: string;
   grams: number;
   purityFineness: number;
@@ -164,10 +162,10 @@ function buildQuoteMetrics(params: {
   const goldVal = perG999 * params.grams * (params.purityFineness / 0.999);
   const markup = preGst - goldVal;
   const gst = params.finalPrice - preGst;
-  const per10g999 =
+  const normalizedPure10g =
     (params.finalPrice / params.grams) * 10 * (0.999 / params.purityFineness);
   const stdFineness = KARAT_STANDARD_FINENESS[params.karat];
-  const per10gKarat =
+  const normalizedStandard10g =
     (params.finalPrice / params.grams) *
     10 *
     (stdFineness / params.purityFineness);
@@ -197,12 +195,12 @@ function buildQuoteMetrics(params: {
       params.purityFineness > 0.9995 ? 1 : 0
     ),
     finalPrice: Math.round(params.finalPrice),
-    goldValueAtMcx: Math.round(goldVal),
+    metalValueAtMcx: Math.round(goldVal),
     markupAmount: Math.round(markup),
     markupPct: goldVal > 0 ? Number(((markup / goldVal) * 100).toFixed(2)) : 0,
     gstAmount: Math.round(gst),
-    per10g999: Math.round(per10g999),
-    per10gKarat: Math.round(per10gKarat),
+    normalizedPureUnit: Math.round(normalizedPure10g),
+    normalizedStandardUnit: Math.round(normalizedStandard10g),
     vsLowest: 0,
     vsLowestPct: 0,
     breakevenPct,
@@ -587,7 +585,7 @@ async function scrapeCaratLane(mcxLtp: number): Promise<ScraperResult> {
       const m18 = t.match(/18KT[^₹]{0,40}₹\s*([0-9,]+)/);
       const m14 = t.match(/14KT[^₹]{0,40}₹\s*([0-9,]+)/);
 
-      const pairs: Array<{ karat: KaratPurity; fineness: number; val: number | null }> = [
+      const pairs: Array<{ karat: BullionPurity; fineness: number; val: number | null }> = [
         { karat: '18K', fineness: 0.75, val: parseNumber(m18?.[1]) },
         { karat: '14K', fineness: 0.585, val: parseNumber(m14?.[1]) },
       ];
@@ -665,7 +663,7 @@ async function scrapeIbja(mcxLtp: number): Promise<ScraperResult> {
       return v1 ? v1 * 10 : null;
     };
 
-    const specs: Array<{ karat: KaratPurity; code: string; cmpId: string; fineness: number }> = [
+    const specs: Array<{ karat: BullionPurity; code: string; cmpId: string; fineness: number }> = [
       { karat: '22K', code: '916', cmpId: 'GoldRatesCompare916', fineness: 0.916 },
       { karat: '18K', code: '750', cmpId: 'GoldRatesCompare750', fineness: 0.75 },
       { karat: '14K', code: '585', cmpId: 'GoldRatesCompare585', fineness: 0.585 },
@@ -740,7 +738,7 @@ async function scrapeBullionsCoIn(mcxLtp: number): Promise<ScraperResult> {
       .replace(/\s+/g, ' ');
 
     const specs: Array<{
-      karat: KaratPurity;
+      karat: BullionPurity;
       label: string;
       fineness: number;
       regex: RegExp;
@@ -1095,7 +1093,7 @@ async function scrapeGoldRate24(mcxLtp: number): Promise<ScraperResult> {
       return parseNumber(m?.[1]);
     };
 
-    const specs: Array<{ karat: KaratPurity; fineness: number; code: string }> = [
+    const specs: Array<{ karat: BullionPurity; fineness: number; code: string }> = [
       { karat: '22K', fineness: 0.916, code: '916' },
       { karat: '18K', fineness: 0.75, code: '750' },
       { karat: '14K', fineness: 0.5833, code: '583' },
@@ -1338,7 +1336,7 @@ async function scrapeSencoLargeGold(mcxLtp: number): Promise<ScraperResult> {
     const bestByKey = new Map<
       string,
       {
-        karat: KaratPurity;
+        karat: BullionPurity;
         grams: number;
         fineness: number;
         title: string;
@@ -1362,7 +1360,7 @@ async function scrapeSencoLargeGold(mcxLtp: number): Promise<ScraperResult> {
       const is24k = /24k|999|995/i.test(title);
       if (!is22k && !is24k) continue;
 
-      const karat: KaratPurity = is22k ? '22K' : '24K';
+      const karat: BullionPurity = is22k ? '22K' : '24K';
       const fineness = is22k
         ? 0.916
         : /999\.9/.test(title)
@@ -1552,7 +1550,7 @@ async function fetchOtherPuritiesDirect(mcxLtp: number): Promise<void> {
       };
     } finally {
       otherPuritiesInFlight = null;
-      sellerCache = null;
+      goldCache = null;
     }
   })();
 
@@ -1563,7 +1561,7 @@ function buildComparisonFromFeed(
   raw: DirectGoldFeedPayload,
   otherPurities: OtherPuritiesCache | null,
   globalSpot: GlobalSpotSnapshot | null
-): SellerComparisonData {
+): BullionMarketData {
   if (!raw.mcx || !Number.isFinite(raw.mcx.ltp) || raw.mcx.ltp <= 0) {
     throw new Error('Upstream bullion feed missing valid MCX price.');
   }
@@ -1580,7 +1578,7 @@ function buildComparisonFromFeed(
     300;
   const dhanFinal = mcxLtp * 1.03 + dhanFees;
 
-  const dhanRow = buildQuoteMetrics({
+  const dhanRow = buildGoldQuoteMetrics({
     id: 'dhan-gold-vault-24k',
     name: 'Dhan Gold Vault',
     category: 'Exchange / Vault',
@@ -1608,7 +1606,7 @@ function buildComparisonFromFeed(
 
   const rows24k: BullionSellerQuote[] = sellerEntries.map((s) => {
     const purity = s.purity > 0 && s.purity <= 1 ? s.purity : 0.999;
-    return buildQuoteMetrics({
+    return buildGoldQuoteMetrics({
       id: `${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-24k`,
       name: s.name,
       category: classifySeller(s.name, s.digital),
@@ -1629,7 +1627,7 @@ function buildComparisonFromFeed(
   });
 
   const rowsOther: BullionSellerQuote[] = (otherPurities?.quotes ?? []).map((q, idx) =>
-    buildQuoteMetrics({
+    buildGoldQuoteMetrics({
       id: `${q.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${q.karat.toLowerCase()}-${idx}`,
       name: q.name,
       category: q.category,
@@ -1647,12 +1645,12 @@ function buildComparisonFromFeed(
   );
 
   const combined = [dhanRow, ...rows24k, ...rowsOther].sort(
-    (a, b) => a.per10g999 - b.per10g999
+    (a, b) => a.normalizedPureUnit - b.normalizedPureUnit
   );
 
-  const lowest = combined[0]?.per10g999 ?? 0;
+  const lowest = combined[0]?.normalizedPureUnit ?? 0;
   for (const row of combined) {
-    row.vsLowest = Math.max(0, row.per10g999 - lowest);
+    row.vsLowest = Math.max(0, row.normalizedPureUnit - lowest);
     row.vsLowestPct =
       lowest > 0 ? Number(((row.vsLowest / lowest) * 100).toFixed(2)) : 0;
   }
@@ -1960,16 +1958,16 @@ async function fetchDirectMcxGoldFeed(): Promise<DirectGoldFeedPayload> {
   };
 }
 
-export async function getLiveSellerData(force = false): Promise<SellerComparisonData> {
-  if (!force && sellerCache && Date.now() < sellerCache.expiresAt) {
-    return sellerCache.data;
+export async function getLiveGoldData(force = false): Promise<BullionMarketData> {
+  if (!force && goldCache && Date.now() < goldCache.expiresAt) {
+    return goldCache.data;
   }
 
-  if (inFlightPromise) {
-    return inFlightPromise;
+  if (goldInFlight) {
+    return goldInFlight;
   }
 
-  inFlightPromise = (async () => {
+  goldInFlight = (async () => {
     try {
       const [raw, globalSpot] = await Promise.all([
         fetchDirectMcxGoldFeed(),
@@ -1988,30 +1986,16 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
       }
 
       const data = buildComparisonFromFeed(raw, otherPuritiesCache, globalSpot);
-      sellerCache = {
+      goldCache = {
         data,
         expiresAt: Date.now() + CACHE_TTL_MS,
       };
       return data;
     } finally {
-      inFlightPromise = null;
+      goldInFlight = null;
     }
   })();
 
-  return inFlightPromise;
-}
-
-export async function getLiveMarketSnapshot(
-  force = false
-): Promise<BullionMarketSnapshot> {
-  const [gold, silver] = await Promise.all([
-    getLiveSellerData(force),
-    getLiveSilverData(force),
-  ]);
-  return {
-    fetchedAt: new Date().toISOString(),
-    gold,
-    silver,
-  };
+  return goldInFlight;
 }
 

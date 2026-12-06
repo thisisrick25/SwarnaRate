@@ -25,7 +25,7 @@ SwarnaRate is a live market intelligence and seller comparison terminal for phys
   - Tracks per-source HTTP status codes, request latency (`ms`), parity-outlier rejections, aggregate success rate, average latency, and cache TTL, filterable by `All`, `Errors`, and `Diagnostics`.
 - **One-Click Exports & Real-Time SSE Feed**
   - Client-side **CSV** (with UTF-8 BOM and IST timestamps) and **JSON** exports reflecting the currently filtered and sorted comparison view.
-  - Expandable **`GET /api/gold/stream`** endpoint panel with one-click URL and `curl` copy.
+  - Expandable **`GET /api/bullion/stream`** endpoint panel with one-click URL and `curl` copy.
 
 ---
 
@@ -33,19 +33,20 @@ SwarnaRate is a live market intelligence and seller comparison terminal for phys
 
 ```text
 ├── app/
-│   ├── api/gold/
-│   │   ├── sellers/route.ts       # On-demand REST snapshot (?metal=gold|silver&force=1)
+│   ├── api/bullion/
+│   │   ├── snapshot/route.ts      # On-demand REST snapshot (?metal=gold|silver&force=1)
 │   │   └── stream/route.ts        # Server-Sent Events (SSE) stream emitting 5s delta snapshots
 │   ├── globals.css                # Tailwind v4 styles
 │   ├── layout.tsx                 # Root layout, metadata, theme configuration
-│   └── page.tsx                   # Main server entry rendering GoldDashboard
+│   └── page.tsx                   # Main server entry rendering BullionDashboard
 ├── components/
-│   ├── GoldDashboard.tsx          # SSE client connection, metal switch, flash states, theme toggle
+│   ├── BullionDashboard.tsx       # SSE client connection, metal switch, flash states, theme toggle
 │   ├── McxInteractiveChart.tsx    # Interactive crosshair SVG chart with spread & reference overlays
-│   └── SellerComparison.tsx       # Purity tabs, landed parity strip, filters, table, CSV/JSON, logs
+│   └── BullionComparison.tsx      # Purity tabs, landed parity strip, filters, table, CSV/JSON, logs
 ├── lib/
-│   ├── bullion-feed.ts            # Gold MCX benchmark, multi-tier fallback, 24K/22K/18K/14K scrapers
+│   ├── gold-feed.ts               # Gold MCX benchmark, 24K/22K/18K/14K scrapers & parity filter
 │   ├── silver-feed.ts             # Silver MCX benchmark, 999/925 scrapers, intraday tick scaling
+│   ├── market-snapshot.ts         # Combined Gold + Silver snapshot aggregator
 │   ├── global-parity.ts           # Yahoo Finance GC=F, SI=F, USDINR=X fetcher & duty/GST parity math
 │   ├── scraper-telemetry.ts       # Pipeline success rate, latency, and rejection aggregator
 │   ├── format.ts                  # INR currency, signed delta, and Asia/Kolkata IST formatters
@@ -63,20 +64,21 @@ flowchart LR
     end
 
     subgraph Server["Next.js Server Pipeline (lib/)"]
-        GOLD["bullion-feed.ts\n4.5s Snapshot + 60s Scrapers\n+ Parity Sanity Filter"]
+        GOLD["gold-feed.ts\n4.5s Snapshot + 60s Scrapers\n+ Parity Sanity Filter"]
         SILVER["silver-feed.ts\n4.5s Snapshot + 60s Scrapers\n+ Scaled 5d/15m Ticks"]
+        SNAPSHOT["market-snapshot.ts\nCombined Metal Snapshot"]
         PARITY["global-parity.ts\n15s TTL Cache\n6% Duty + 3% GST Landed Parity"]
         TELEM["scraper-telemetry.ts\nHTTP Status, Latency ms & Rejections"]
     end
 
     subgraph API["Next.js App Router API"]
-        SSE["GET /api/gold/stream\n5s Signature-Diffed SSE"]
-        REST["GET /api/gold/sellers\nOn-Demand JSON Snapshot"]
+        SSE["GET /api/bullion/stream\n5s Signature-Diffed SSE"]
+        REST["GET /api/bullion/snapshot\nOn-Demand JSON Snapshot"]
     end
 
     subgraph Client["React 19 Client Terminal"]
-        DASH["GoldDashboard.tsx\nEventSource + Flash States + Metal Switch"]
-        COMP["SellerComparison.tsx\nPurity Tabs, Landed Parity, Breakeven Table,\nTelemetry Logs, CSV/JSON Export"]
+        DASH["BullionDashboard.tsx\nEventSource + Flash States + Metal Switch"]
+        COMP["BullionComparison.tsx\nPurity Tabs, Landed Parity, Breakeven Table,\nTelemetry Logs, CSV/JSON Export"]
         CHART["McxInteractiveChart.tsx\nSVG Crosshair, Prev/Mean Refs & Ask Spread"]
     end
 
@@ -93,10 +95,12 @@ flowchart LR
     TELEM --> GOLD
     TELEM --> SILVER
 
-    GOLD --> SSE
-    SILVER --> SSE
+    GOLD --> SNAPSHOT
+    SILVER --> SNAPSHOT
     GOLD --> REST
     SILVER --> REST
+    SNAPSHOT --> SSE
+    SNAPSHOT --> REST
 
     SSE -->|"event: snapshot / keepalive"| DASH
     REST -. "Fallback / Force Sync" .-> DASH
@@ -112,9 +116,9 @@ flowchart LR
 Every listing is decomposed into its pure metal value at live MCX benchmark (`mcxLtp`, per `10g` for Gold or `1000g` for Silver) and normalized to the active benchmark unit:
 
 - **Pre-GST Seller Price:** `preGst = finalPrice / 1.03`
-- **MCX Metal Value:**
-  - Gold (`10g` unit): `goldValueAtMcx = (mcxLtp / 10) * grams * (purityFineness / 0.999)`
-  - Silver (`1kg` unit): `silverValueAtMcx = (mcxLtp / 1000) * grams * (purityFineness / 0.999)`
+- **MCX Metal Value (`metalValueAtMcx`):**
+  - Gold (`10g` unit): `(mcxLtp / 10) * grams * (purityFineness / 0.999)`
+  - Silver (`1kg` unit): `(mcxLtp / 1000) * grams * (purityFineness / 0.999)`
 - **Making / Minting Markup:** `markupAmount = preGst - metalValueAtMcx` (`markupPct = (markupAmount / metalValueAtMcx) * 100`)
 - **Normalized Unit Cost:**
   - At active purity standard (`24K/22K/18K/14K` or `999/925`): scaled by `stdFineness / purityFineness`.
@@ -145,7 +149,7 @@ Rejected SKUs are excluded from pricing and logged with diagnostic counts in the
 
 ## Data Sources & Fallback Resilience
 
-- **Gold Direct Feed (`lib/bullion-feed.ts`):**
+- **Gold Direct Feed (`lib/gold-feed.ts`):**
   1. Direct MCX Gold benchmark & 24K retail pipeline (`bullions.co.in` MCX Gold with `ibjarates.com` fallback, `GC=F` 5-day/15-min intraday ticks, and direct Shopify/Magento 24K coin/bar scrapers, `4.5s` snapshot cache) — zero third-party aggregators or API keys required.
   2. Concurrent background scrapers (`60s` cache TTL) across Indian jewellers, refineries, and benchmarks (Bangalore Refinery, Ranka Jewellers, Senco Gold, Vaibhav Jewellers, Khazana, PC Chandra, Thangamayil, CaratLane, IBJA, Goodreturns, Groww, LiveMint, Bullions.co.in, GoldRate24).
 - **Silver (`lib/silver-feed.ts`):**
@@ -155,20 +159,20 @@ Rejected SKUs are excluded from pricing and logged with diagnostic counts in the
 
 ## API Reference
 
-### `GET /api/gold/sellers`
+### `GET /api/bullion/snapshot`
 Returns an on-demand JSON snapshot.
 
 - **Query parameters:**
-  - `metal=gold` — returns `SellerComparisonData` for Gold.
-  - `metal=silver` — returns `SellerComparisonData` for Silver.
+  - `metal=gold` — returns `BullionMarketData` for Gold.
+  - `metal=silver` — returns `BullionMarketData` for Silver.
   - *(omitted)* — returns combined `BullionMarketSnapshot` (`{ fetchedAt, gold, silver }`).
   - `force=1` — bypasses the short-lived `4.5s` snapshot cache.
 
 ```bash
-curl -s "http://localhost:3000/api/gold/sellers?metal=gold" | jq '.globalParity, .scraperStats'
+curl -s "http://localhost:3000/api/bullion/snapshot?metal=gold" | jq '.globalParity, .scraperStats'
 ```
 
-### `GET /api/gold/stream`
+### `GET /api/bullion/stream`
 Real-time **Server-Sent Events (`text/event-stream`)** feed pushing combined Gold & Silver updates every `5` seconds when prices, parity, ticks, or scraper logs change.
 
 - **Events:**
@@ -177,7 +181,7 @@ Real-time **Server-Sent Events (`text/event-stream`)** feed pushing combined Gol
   - `: keepalive <timestamp>` — SSE comment heartbeat when state is unchanged.
 
 ```bash
-curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/gold/stream"
+curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/bullion/stream"
 ```
 
 ---

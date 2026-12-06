@@ -2,17 +2,17 @@ import { computeLandedParity, getGlobalSpotSnapshot } from '@/lib/global-parity'
 import { summarizeScraperStats } from '@/lib/scraper-telemetry';
 import type {
   BullionSellerQuote,
-  KaratPurity,
+  BullionPurity,
   McxTick,
   ScraperLogEntry,
   SellerCategory,
-  SellerComparisonData,
+  BullionMarketData,
 } from '@/lib/types';
 
 interface SilverQuoteInput {
   name: string;
   category: SellerCategory;
-  karat: KaratPurity;
+  karat: BullionPurity;
   product: string;
   grams: number;
   purityFineness: number;
@@ -39,7 +39,7 @@ interface SilverSellersCache {
 }
 
 interface SilverSnapshotCache {
-  data: SellerComparisonData;
+  data: BullionMarketData;
   expiresAt: number;
 }
 
@@ -56,7 +56,7 @@ const BROWSER_HEADERS: Record<string, string> = {
 };
 
 let silverSnapshotCache: SilverSnapshotCache | null = null;
-let silverInFlight: Promise<SellerComparisonData> | null = null;
+let silverInFlight: Promise<BullionMarketData> | null = null;
 
 let silverSellersCache: SilverSellersCache | null = null;
 let silverSellersInFlight: Promise<void> | null = null;
@@ -110,7 +110,7 @@ function buildSilverQuoteMetrics(params: {
   id: string;
   name: string;
   category: SellerCategory;
-  karat: KaratPurity;
+  karat: BullionPurity;
   product: string;
   grams: number;
   purityFineness: number;
@@ -148,12 +148,12 @@ function buildSilverQuoteMetrics(params: {
     purityFineness: params.purityFineness,
     purityLabel: Math.round(params.purityFineness * 1000).toString(),
     finalPrice: Math.round(params.finalPrice),
-    goldValueAtMcx: Math.round(silverVal),
+    metalValueAtMcx: Math.round(silverVal),
     markupAmount: Math.round(markup),
     markupPct: silverVal > 0 ? Number(((markup / silverVal) * 100).toFixed(2)) : 0,
     gstAmount: Math.round(gst),
-    per10g999: Math.round(per1kg999),
-    per10gKarat: Math.round(per1kgKarat),
+    normalizedPureUnit: Math.round(per1kg999),
+    normalizedStandardUnit: Math.round(per1kgKarat),
     vsLowest: 0,
     vsLowestPct: 0,
     breakevenPct,
@@ -1134,7 +1134,7 @@ async function fetchSilverSellersDirect(mcxLtpPerKg: number): Promise<void> {
   return silverSellersInFlight;
 }
 
-export async function getLiveSilverData(force = false): Promise<SellerComparisonData> {
+export async function getLiveSilverData(force = false): Promise<BullionMarketData> {
   if (!force && silverSnapshotCache && Date.now() < silverSnapshotCache.expiresAt) {
     return silverSnapshotCache.data;
   }
@@ -1174,11 +1174,11 @@ export async function getLiveSilverData(force = false): Promise<SellerComparison
             note: q.note,
           })
         )
-        .sort((a, b) => a.per10g999 - b.per10g999);
+        .sort((a, b) => a.normalizedPureUnit - b.normalizedPureUnit);
 
-      const lowest = rows[0]?.per10g999 ?? 0;
+      const lowest = rows[0]?.normalizedPureUnit ?? 0;
       for (const row of rows) {
-        row.vsLowest = Math.max(0, row.per10g999 - lowest);
+        row.vsLowest = Math.max(0, row.normalizedPureUnit - lowest);
         row.vsLowestPct =
           lowest > 0 ? Number(((row.vsLowest / lowest) * 100).toFixed(2)) : 0;
       }
@@ -1207,7 +1207,7 @@ export async function getLiveSilverData(force = false): Promise<SellerComparison
       );
 
       const now = Date.now();
-      const data: SellerComparisonData = {
+      const data: BullionMarketData = {
         metal: 'silver',
         benchmarkUnitGrams: 1000,
         benchmarkUnitLabel: '1kg',
