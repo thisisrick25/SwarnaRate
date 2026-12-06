@@ -54,7 +54,7 @@ SwarnaRate is a live market intelligence and seller comparison terminal for phys
 ```mermaid
 flowchart LR
     subgraph Upstream["Upstream Market & Retail Sources"]
-        MCX["MCX Feed\n(brewclaw / bullions.co.in / IBJA)"]
+        MCX["MCX Benchmark Feed\n(bullions.co.in / IBJA)"]
         RETAIL["Direct Indian Scrapers\n(Refineries, Jewellers, Benchmarks)"]
         YF["Yahoo Finance\n(GC=F, SI=F, USDINR=X)"]
     end
@@ -142,10 +142,9 @@ Rejected SKUs are excluded from pricing and logged with diagnostic counts in the
 
 ## Data Sources & Fallback Resilience
 
-- **Gold Primary + Direct Fallback (`lib/bullion-feed.ts`):**
-  1. Primary MCX Gold Ten + 24K retail/digital aggregator feed (`gold.brewclaw.com/api/prices`, `4.5s` snapshot cache).
-  2. Automatic direct-scraper fallback (`bullions.co.in` MCX Gold + `ibjarates.com` + `GC=F` 5-day/15-min intraday ticks + direct Shopify/Magento 24K coin/bar scrapers) if the primary aggregator is unavailable — zero API keys required.
-  3. Concurrent background scrapers (`60s` cache TTL) across Indian jewellers, refineries, and benchmarks (Bangalore Refinery, Ranka Jewellers, Senco Gold, Vaibhav Jewellers, Khazana, PC Chandra, Thangamayil, CaratLane, IBJA, Goodreturns, Groww, LiveMint, Bullions.co.in, GoldRate24).
+- **Gold Direct Feed (`lib/bullion-feed.ts`):**
+  1. Direct MCX Gold benchmark & 24K retail pipeline (`bullions.co.in` MCX Gold with `ibjarates.com` fallback, `GC=F` 5-day/15-min intraday ticks, and direct Shopify/Magento 24K coin/bar scrapers, `4.5s` snapshot cache) — zero third-party aggregators or API keys required.
+  2. Concurrent background scrapers (`60s` cache TTL) across Indian jewellers, refineries, and benchmarks (Bangalore Refinery, Ranka Jewellers, Senco Gold, Vaibhav Jewellers, Khazana, PC Chandra, Thangamayil, CaratLane, IBJA, Goodreturns, Groww, LiveMint, Bullions.co.in, GoldRate24).
 - **Silver (`lib/silver-feed.ts`):**
   - Live MCX Silver benchmark & spot quotes via `bullions.co.in` (with `ibjarates.com` fallback), scaled `SI=F` 5-day/15-min intraday ticks, and concurrent direct scrapers (Bangalore Refinery, PN Gadgil, Vaibhav Jewellers, GIVA, Gujarat Gold Centre, IBJA, Goodreturns, Groww, LiveMint).
 

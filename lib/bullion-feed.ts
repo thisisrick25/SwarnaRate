@@ -15,7 +15,7 @@ import type {
   SellerComparisonData,
 } from '@/lib/types';
 
-interface BrewclawMcx {
+interface DirectMcxInfo {
   ltp: number;
   close: number;
   contract: string;
@@ -23,7 +23,7 @@ interface BrewclawMcx {
   tradedAt?: number;
 }
 
-interface BrewclawSeller {
+interface DirectSellerQuote {
   name: string;
   product: string;
   grams: number;
@@ -35,16 +35,11 @@ interface BrewclawSeller {
   sell?: number;
 }
 
-interface BrewclawPayload {
-  mcx?: BrewclawMcx;
+interface DirectGoldFeedPayload {
+  mcx?: DirectMcxInfo;
   mcxTicks?: McxTick[];
-  sellers?: Record<string, BrewclawSeller>;
-  log?: Array<{
-    t?: number;
-    site?: string;
-    ok?: boolean;
-    msg?: string;
-  }>;
+  sellers?: Record<string, DirectSellerQuote>;
+  log?: ScraperLogEntry[];
   total?: number;
 }
 
@@ -1565,10 +1560,9 @@ async function fetchOtherPuritiesDirect(mcxLtp: number): Promise<void> {
 }
 
 function buildComparisonFromFeed(
-  raw: BrewclawPayload,
+  raw: DirectGoldFeedPayload,
   otherPurities: OtherPuritiesCache | null,
-  globalSpot: GlobalSpotSnapshot | null,
-  upstreamLog: ScraperLogEntry | null
+  globalSpot: GlobalSpotSnapshot | null
 ): SellerComparisonData {
   if (!raw.mcx || !Number.isFinite(raw.mcx.ltp) || raw.mcx.ltp <= 0) {
     throw new Error('Upstream bullion feed missing valid MCX price.');
@@ -1673,16 +1667,21 @@ function buildComparisonFromFeed(
             typeof entry.msg === 'string'
         )
         .map((entry) => ({
-          t: entry.t as number,
-          site: entry.site as string,
+          t: entry.t,
+          site: entry.site,
           ok: Boolean(entry.ok),
-          msg: entry.msg as string,
+          msg: entry.msg,
+          ...(typeof entry.latencyMs === 'number' ? { latencyMs: entry.latencyMs } : {}),
+          ...(typeof entry.httpStatus === 'number' ? { httpStatus: entry.httpStatus } : {}),
+          ...(typeof entry.rejectedCount === 'number'
+            ? { rejectedCount: entry.rejectedCount }
+            : {}),
+          ...(typeof entry.reason === 'string' ? { reason: entry.reason } : {}),
         }))
     : [];
 
   const goldSpotLog = globalSpot?.logs.find((l) => l.site.includes('GC=F'));
   const mergedLogs = [
-    ...(upstreamLog ? [upstreamLog] : []),
     ...(goldSpotLog ? [goldSpotLog] : []),
     ...(otherPurities?.logs ?? []),
     ...upstreamLogs,
@@ -1734,7 +1733,7 @@ function buildComparisonFromFeed(
   };
 }
 
-async function fetchDirectMcxGoldFallback(): Promise<BrewclawPayload> {
+async function fetchDirectMcxGoldFeed(): Promise<DirectGoldFeedPayload> {
   const bullionsUrl = 'https://bullions.co.in/';
   const yfUrl =
     'https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=5d&interval=15m';
@@ -1778,7 +1777,7 @@ async function fetchDirectMcxGoldFallback(): Promise<BrewclawPayload> {
         ok: true,
         latencyMs: buRes.value.latencyMs,
         httpStatus: buRes.value.status,
-        msg: `MCX Gold fallback ₹${Math.round(mcxLtp).toLocaleString('en-IN')}/10g`,
+        msg: `MCX Gold benchmark ₹${Math.round(mcxLtp).toLocaleString('en-IN')}/10g`,
       });
     } else if (json999 && json999 > 40000) {
       mcxLtp = json999;
@@ -1854,7 +1853,7 @@ async function fetchDirectMcxGoldFallback(): Promise<BrewclawPayload> {
     }
   }
 
-  const sellerMap: Record<string, BrewclawSeller> = {};
+  const sellerMap: Record<string, DirectSellerQuote> = {};
   const addShopifyBest = (
     name: string,
     baseUrl: string,
@@ -1972,47 +1971,10 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
 
   inFlightPromise = (async () => {
     try {
-      let raw: BrewclawPayload;
-      let upstreamLog: ScraperLogEntry | null = null;
-      const upstreamStart = Date.now();
-
-      const [upstreamOutcome, globalSpot] = await Promise.all([
-        (async () => {
-          try {
-            const upstream = await fetch('https://gold.brewclaw.com/api/prices', {
-              cache: 'no-store',
-              signal: AbortSignal.timeout(6000),
-            });
-            const latencyMs = Date.now() - upstreamStart;
-            if (!upstream.ok) {
-              throw new Error(`HTTP ${upstream.status}`);
-            }
-            const payload = (await upstream.json()) as BrewclawPayload;
-            upstreamLog = {
-              t: Date.now(),
-              site: 'gold.brewclaw.com',
-              ok: true,
-              latencyMs,
-              httpStatus: upstream.status,
-              msg: `MCX Gold Ten + ${Object.keys(payload.sellers ?? {}).length} 24K feeds synced`,
-            };
-            return payload;
-          } catch (err) {
-            upstreamLog = {
-              t: Date.now(),
-              site: 'gold.brewclaw.com',
-              ok: false,
-              latencyMs: Date.now() - upstreamStart,
-              reason: err instanceof Error ? err.message : 'Upstream error',
-              msg: `Primary MCX feed fallback (${err instanceof Error ? err.message : 'error'})`,
-            };
-            return await fetchDirectMcxGoldFallback();
-          }
-        })(),
+      const [raw, globalSpot] = await Promise.all([
+        fetchDirectMcxGoldFeed(),
         getGlobalSpotSnapshot().catch(() => null),
       ]);
-
-      raw = upstreamOutcome;
 
       const mcxLtp = raw.mcx?.ltp ?? 0;
       if (mcxLtp > 0) {
@@ -2025,12 +1987,7 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
         }
       }
 
-      const data = buildComparisonFromFeed(
-        raw,
-        otherPuritiesCache,
-        globalSpot,
-        upstreamLog
-      );
+      const data = buildComparisonFromFeed(raw, otherPuritiesCache, globalSpot);
       sellerCache = {
         data,
         expiresAt: Date.now() + CACHE_TTL_MS,
