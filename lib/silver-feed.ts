@@ -1,3 +1,5 @@
+import { computeLandedParity, getGlobalSpotSnapshot } from '@/lib/global-parity';
+import { summarizeScraperStats } from '@/lib/scraper-telemetry';
 import type {
   BullionSellerQuote,
   KaratPurity,
@@ -75,14 +77,15 @@ function parseNumber(raw: string | undefined): number | null {
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 5000
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; latencyMs: number }> {
+  const started = Date.now();
   const res = await fetch(url, {
     headers: BROWSER_HEADERS,
     cache: 'no-store',
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
-  return { status: res.status, text };
+  return { status: res.status, text, latencyMs: Date.now() - started };
 }
 
 function isSilverWithinParity(
@@ -130,6 +133,10 @@ function buildSilverQuoteMetrics(params: {
       : SILVER_STANDARD_FINENESS['999'];
   const per1kgKarat =
     (params.finalPrice / params.grams) * 1000 * (stdFineness / params.purityFineness);
+  const breakevenPct =
+    silverVal > 0
+      ? Number((((params.finalPrice - silverVal) / silverVal) * 100).toFixed(2))
+      : 0;
 
   return {
     id: params.id,
@@ -149,6 +156,7 @@ function buildSilverQuoteMetrics(params: {
     per10gKarat: Math.round(per1kgKarat),
     vsLowest: 0,
     vsLowestPct: 0,
+    breakevenPct,
     url: params.url,
     updatedAt: params.updatedAt,
     isDigital: false,
@@ -159,7 +167,7 @@ function buildSilverQuoteMetrics(params: {
 async function fetchMcxSilverAndTicks(): Promise<SilverMcxResult> {
   const bullionsUrl = 'https://bullions.co.in/';
   const yfUrl =
-    'https://query1.finance.yahoo.com/v8/finance/chart/SI=F?range=1d&interval=15m';
+    'https://query1.finance.yahoo.com/v8/finance/chart/SI=F?range=5d&interval=15m';
   const now = Date.now();
   const logs: ScraperLogEntry[] = [];
   const spotQuotes: SilverQuoteInput[] = [];
@@ -192,6 +200,8 @@ async function fetchMcxSilverAndTicks(): Promise<SilverMcxResult> {
         t: now,
         site: 'bullions.co.in',
         ok: true,
+        latencyMs: buRes.value.latencyMs,
+        httpStatus: buRes.value.status,
         msg: `MCX Silver ₹${Math.round(ltp).toLocaleString('en-IN')}/kg (prev ₹${Math.round(close).toLocaleString('en-IN')})`,
       });
     }
@@ -317,7 +327,7 @@ async function fetchMcxSilverAndTicks(): Promise<SilverMcxResult> {
           }
         }
         if (rawTicks.length > 1) {
-          ticks = rawTicks;
+          ticks = rawTicks.slice(-96);
         }
       }
     } catch {
@@ -1062,21 +1072,40 @@ async function scrapeLiveMintSilver(mcxLtpPerKg: number): Promise<ScraperResult>
   }
 }
 
+async function measureSilverScraper(
+  fn: () => Promise<ScraperResult>
+): Promise<ScraperResult> {
+  const started = Date.now();
+  const res = await fn();
+  const elapsed = Date.now() - started;
+  res.logs = res.logs.map((entry) => {
+    const httpMatch = entry.msg.match(/\bHTTP\s+(\d{3})\b/i);
+    return {
+      ...entry,
+      latencyMs: entry.latencyMs ?? elapsed,
+      httpStatus:
+        entry.httpStatus ??
+        (httpMatch ? Number.parseInt(httpMatch[1], 10) : entry.ok ? 200 : undefined),
+    };
+  });
+  return res;
+}
+
 async function fetchSilverSellersDirect(mcxLtpPerKg: number): Promise<void> {
   if (silverSellersInFlight) return silverSellersInFlight;
 
   silverSellersInFlight = (async () => {
     try {
       const results = await Promise.allSettled([
-        scrapeBangaloreRefinerySilver(mcxLtpPerKg),
-        scrapePnGadgilSilver(mcxLtpPerKg),
-        scrapeVaibhavSilver(mcxLtpPerKg),
-        scrapeGivaSilver(mcxLtpPerKg),
-        scrapeGujaratGoldCentreSilver(mcxLtpPerKg),
-        scrapeIbjaSilver(mcxLtpPerKg),
-        scrapeGoodreturnsSilver(mcxLtpPerKg),
-        scrapeGrowwSilver(mcxLtpPerKg),
-        scrapeLiveMintSilver(mcxLtpPerKg),
+        measureSilverScraper(() => scrapeBangaloreRefinerySilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapePnGadgilSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeVaibhavSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeGivaSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeGujaratGoldCentreSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeIbjaSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeGoodreturnsSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeGrowwSilver(mcxLtpPerKg)),
+        measureSilverScraper(() => scrapeLiveMintSilver(mcxLtpPerKg)),
       ]);
 
       const quotes: SilverQuoteInput[] = [];
@@ -1116,7 +1145,10 @@ export async function getLiveSilverData(force = false): Promise<SellerComparison
 
   silverInFlight = (async () => {
     try {
-      const mcx = await fetchMcxSilverAndTicks();
+      const [mcx, globalSpot] = await Promise.all([
+        fetchMcxSilverAndTicks(),
+        getGlobalSpotSnapshot().catch(() => null),
+      ]);
 
       if (!silverSellersCache) {
         await fetchSilverSellersDirect(mcx.ltp);
@@ -1151,9 +1183,28 @@ export async function getLiveSilverData(force = false): Promise<SellerComparison
           lowest > 0 ? Number(((row.vsLowest / lowest) * 100).toFixed(2)) : 0;
       }
 
-      const mergedLogs = [...mcx.logs, ...(silverSellersCache?.logs ?? [])]
+      const silverSpotLog = globalSpot?.logs.find((l) => l.site.includes('SI=F'));
+      const mergedLogs = [
+        ...(silverSpotLog ? [silverSpotLog] : []),
+        ...mcx.logs,
+        ...(silverSellersCache?.logs ?? []),
+      ]
         .sort((a, b) => b.t - a.t)
         .slice(0, 100);
+
+      const globalParity = computeLandedParity({
+        symbol: 'SI=F',
+        comexUsdPerOz: globalSpot?.silverUsdPerOz ?? null,
+        usdInr: globalSpot?.usdInr ?? null,
+        benchmarkUnitGrams: 1000,
+        mcxLtp: mcx.ltp,
+        updatedAt: globalSpot?.updatedAt ?? Date.now(),
+      });
+
+      const scraperStats = summarizeScraperStats(
+        mergedLogs,
+        Math.round(SILVER_SELLERS_TTL_MS / 1000)
+      );
 
       const now = Date.now();
       const data: SellerComparisonData = {
@@ -1177,6 +1228,8 @@ export async function getLiveSilverData(force = false): Promise<SellerComparison
           tradedAt: now,
           ticks: mcx.ticks,
         },
+        globalParity,
+        scraperStats,
         sellers: rows,
         scraperLogs: mergedLogs,
         otherPuritiesLoaded: true,

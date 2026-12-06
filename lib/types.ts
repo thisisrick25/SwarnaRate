@@ -27,6 +27,8 @@ export interface BullionSellerQuote {
   per10gKarat: number;
   vsLowest: number;
   vsLowestPct: number;
+  breakevenPct: number;
+  bidAskSpreadPct?: number;
   url: string;
   updatedAt: number;
   isDigital: boolean;
@@ -44,6 +46,33 @@ export interface ScraperLogEntry {
   site: string;
   ok: boolean;
   msg: string;
+  latencyMs?: number;
+  httpStatus?: number;
+  rejectedCount?: number;
+  reason?: string;
+}
+
+export interface ScraperTelemetrySummary {
+  totalRequests: number;
+  successCount: number;
+  errorCount: number;
+  successRatePct: number;
+  avgLatencyMs: number | null;
+  rejectedTotal: number;
+  cacheTtlSec: number;
+}
+
+export interface GlobalParityData {
+  symbol: string;
+  comexUsdPerOz: number;
+  usdInr: number;
+  rawInr: number;
+  landedExGst: number;
+  landedInclGst: number;
+  mcxBasisAmount: number;
+  mcxBasisPct: number;
+  dutyPct: number;
+  updatedAt: number;
 }
 
 export interface SellerComparisonData {
@@ -67,6 +96,8 @@ export interface SellerComparisonData {
     tradedAt: number;
     ticks: McxTick[];
   };
+  globalParity?: GlobalParityData;
+  scraperStats?: ScraperTelemetrySummary;
   sellers: BullionSellerQuote[];
   scraperLogs: ScraperLogEntry[];
   otherPuritiesLoaded: boolean;

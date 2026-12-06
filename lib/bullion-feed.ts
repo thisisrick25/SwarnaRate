@@ -1,5 +1,11 @@
 import { ThinkingLevel } from '@google/genai';
 import { getGeminiClient } from '@/lib/gemini';
+import {
+  computeLandedParity,
+  getGlobalSpotSnapshot,
+  type GlobalSpotSnapshot,
+} from '@/lib/global-parity';
+import { summarizeScraperStats } from '@/lib/scraper-telemetry';
 import { getLiveSilverData } from '@/lib/silver-feed';
 import type {
   BullionMarketSnapshot,
@@ -120,14 +126,15 @@ function parseNumber(raw: string | undefined): number | null {
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 5000
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; latencyMs: number }> {
+  const started = Date.now();
   const res = await fetch(url, {
     headers: BROWSER_HEADERS,
     cache: 'no-store',
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
-  return { status: res.status, text };
+  return { status: res.status, text, latencyMs: Date.now() - started };
 }
 
 function isWithinParity(
@@ -171,6 +178,19 @@ function buildQuoteMetrics(params: {
     (params.finalPrice / params.grams) *
     10 *
     (stdFineness / params.purityFineness);
+  const breakevenPct =
+    goldVal > 0
+      ? Number((((params.finalPrice - goldVal) / goldVal) * 100).toFixed(2))
+      : 0;
+  const finalPerGram = params.grams > 0 ? params.finalPrice / params.grams : 0;
+  const bidAskSpreadPct =
+    typeof params.sellBackPerGram === 'number' &&
+    params.sellBackPerGram > 0 &&
+    finalPerGram > 0
+      ? Number(
+          (((finalPerGram - params.sellBackPerGram) / finalPerGram) * 100).toFixed(2)
+        )
+      : undefined;
 
   return {
     id: params.id,
@@ -192,6 +212,8 @@ function buildQuoteMetrics(params: {
     per10gKarat: Math.round(per10gKarat),
     vsLowest: 0,
     vsLowestPct: 0,
+    breakevenPct,
+    bidAskSpreadPct,
     url: params.url,
     updatedAt: params.updatedAt,
     isDigital: params.isDigital,
@@ -219,6 +241,7 @@ async function scrapeKhazana22k(mcxLtp: number): Promise<ScraperResult> {
     }
 
     const candidates: Array<{ name: string; grams: number; price: number }> = [];
+    let rejectedCount = 0;
     const regex = /"item_name"\s*:\s*"([^"]+)"[^}]*?"price"\s*:\s*([0-9.]+)/g;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(text)) !== null) {
@@ -232,6 +255,8 @@ async function scrapeKhazana22k(mcxLtp: number): Promise<ScraperResult> {
       const grams = Number.parseFloat(wtMatch[1]);
       if (isWithinParity(price, grams, 0.916, mcxLtp)) {
         candidates.push({ name: title, grams, price });
+      } else {
+        rejectedCount += 1;
       }
     }
 
@@ -266,7 +291,17 @@ async function scrapeKhazana22k(mcxLtp: number): Promise<ScraperResult> {
     if (chosenList.length === 0) {
       return {
         quotes: [],
-        logs: [{ t: now, site, ok: false, msg: 'No 22K gold coin matched parity' }],
+        logs: [
+          {
+            t: now,
+            site,
+            ok: false,
+            httpStatus: status,
+            rejectedCount: rejectedCount || undefined,
+            reason: rejectedCount > 0 ? `${rejectedCount} SKU(s) outside MCX parity` : 'No matching 22K coins',
+            msg: 'No 22K gold coin matched parity',
+          },
+        ],
       };
     }
 
@@ -282,10 +317,16 @@ async function scrapeKhazana22k(mcxLtp: number): Promise<ScraperResult> {
         url,
         updatedAt: now,
       })),
-      logs: chosenList.map((chosen) => ({
+      logs: chosenList.map((chosen, idx) => ({
         t: now,
         site,
         ok: true,
+        httpStatus: status,
+        rejectedCount: idx === 0 && rejectedCount > 0 ? rejectedCount : undefined,
+        reason:
+          idx === 0 && rejectedCount > 0
+            ? `${rejectedCount} SKU(s) filtered outside parity`
+            : undefined,
         msg: `Khazana 22K ${chosen.grams}g ₹${Math.round(chosen.price).toLocaleString('en-IN')}`,
       })),
     };
@@ -1458,26 +1499,45 @@ async function scrapeVaibhavLargeGold(mcxLtp: number): Promise<ScraperResult> {
   }
 }
 
+async function measureScraper(
+  fn: () => Promise<ScraperResult>
+): Promise<ScraperResult> {
+  const started = Date.now();
+  const res = await fn();
+  const elapsed = Date.now() - started;
+  res.logs = res.logs.map((entry) => {
+    const httpMatch = entry.msg.match(/\bHTTP\s+(\d{3})\b/i);
+    return {
+      ...entry,
+      latencyMs: entry.latencyMs ?? elapsed,
+      httpStatus:
+        entry.httpStatus ??
+        (httpMatch ? Number.parseInt(httpMatch[1], 10) : entry.ok ? 200 : undefined),
+    };
+  });
+  return res;
+}
+
 async function fetchOtherPuritiesDirect(mcxLtp: number): Promise<void> {
   if (otherPuritiesInFlight) return otherPuritiesInFlight;
 
   otherPuritiesInFlight = (async () => {
     try {
       const results = await Promise.allSettled([
-        scrapeKhazana22k(mcxLtp),
-        scrapePcChandra22k(mcxLtp),
-        scrapeThangamayil22k(mcxLtp),
-        scrapeCaratLane(mcxLtp),
-        scrapeIbja(mcxLtp),
-        scrapeBullionsCoIn(mcxLtp),
-        scrapeGoodreturns(mcxLtp),
-        scrapeGrowwDelhi(mcxLtp),
-        scrapeLiveMint(mcxLtp),
-        scrapeGoldRate24(mcxLtp),
-        scrapeBangaloreRefineryLargeGold(mcxLtp),
-        scrapeRankaLargeGold(mcxLtp),
-        scrapeSencoLargeGold(mcxLtp),
-        scrapeVaibhavLargeGold(mcxLtp),
+        measureScraper(() => scrapeKhazana22k(mcxLtp)),
+        measureScraper(() => scrapePcChandra22k(mcxLtp)),
+        measureScraper(() => scrapeThangamayil22k(mcxLtp)),
+        measureScraper(() => scrapeCaratLane(mcxLtp)),
+        measureScraper(() => scrapeIbja(mcxLtp)),
+        measureScraper(() => scrapeBullionsCoIn(mcxLtp)),
+        measureScraper(() => scrapeGoodreturns(mcxLtp)),
+        measureScraper(() => scrapeGrowwDelhi(mcxLtp)),
+        measureScraper(() => scrapeLiveMint(mcxLtp)),
+        measureScraper(() => scrapeGoldRate24(mcxLtp)),
+        measureScraper(() => scrapeBangaloreRefineryLargeGold(mcxLtp)),
+        measureScraper(() => scrapeRankaLargeGold(mcxLtp)),
+        measureScraper(() => scrapeSencoLargeGold(mcxLtp)),
+        measureScraper(() => scrapeVaibhavLargeGold(mcxLtp)),
       ]);
 
       const quotes: PurityQuoteInput[] = [];
@@ -1508,7 +1568,9 @@ async function fetchOtherPuritiesDirect(mcxLtp: number): Promise<void> {
 
 function buildComparisonFromFeed(
   raw: BrewclawPayload,
-  otherPurities: OtherPuritiesCache | null
+  otherPurities: OtherPuritiesCache | null,
+  globalSpot: GlobalSpotSnapshot | null,
+  upstreamLog: ScraperLogEntry | null
 ): SellerComparisonData {
   if (!raw.mcx || !Number.isFinite(raw.mcx.ltp) || raw.mcx.ltp <= 0) {
     throw new Error('Upstream bullion feed missing valid MCX price.');
@@ -1620,9 +1682,29 @@ function buildComparisonFromFeed(
         }))
     : [];
 
-  const mergedLogs = [...(otherPurities?.logs ?? []), ...upstreamLogs]
+  const goldSpotLog = globalSpot?.logs.find((l) => l.site.includes('GC=F'));
+  const mergedLogs = [
+    ...(upstreamLog ? [upstreamLog] : []),
+    ...(goldSpotLog ? [goldSpotLog] : []),
+    ...(otherPurities?.logs ?? []),
+    ...upstreamLogs,
+  ]
     .sort((a, b) => b.t - a.t)
     .slice(0, 100);
+
+  const globalParity = computeLandedParity({
+    symbol: 'GC=F',
+    comexUsdPerOz: globalSpot?.goldUsdPerOz ?? null,
+    usdInr: globalSpot?.usdInr ?? null,
+    benchmarkUnitGrams: 10,
+    mcxLtp,
+    updatedAt: globalSpot?.updatedAt ?? Date.now(),
+  });
+
+  const scraperStats = summarizeScraperStats(
+    mergedLogs,
+    Math.round(OTHER_PURITIES_TTL_MS / 1000)
+  );
 
   return {
     metal: 'gold',
@@ -1643,12 +1725,241 @@ function buildComparisonFromFeed(
       tradedAt: raw.mcx.tradedAt || raw.mcx.at || Date.now(),
       ticks: Array.isArray(raw.mcxTicks) ? raw.mcxTicks : [],
     },
+    globalParity,
+    scraperStats,
     sellers: combined,
     scraperLogs: mergedLogs,
     otherPuritiesLoaded: Boolean(
       otherPurities && otherPurities.quotes.length > 0
     ),
     totalTracked: (raw.total ?? sellerEntries.length) + 1 + rowsOther.length,
+  };
+}
+
+async function fetchDirectMcxGoldFallback(): Promise<BrewclawPayload> {
+  const bullionsUrl = 'https://bullions.co.in/';
+  const yfUrl =
+    'https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=5d&interval=15m';
+  const now = Date.now();
+
+  const [buRes, yfRes, brplRes, rankaRes, vaibhavRes] = await Promise.allSettled([
+    fetchTextWithTimeout(bullionsUrl, 5000),
+    fetchTextWithTimeout(yfUrl, 4500),
+    fetchTextWithTimeout('https://www.bangalorerefinery.com/products.json?limit=150', 5000),
+    fetchTextWithTimeout('https://www.rankajewellers.com/products.json?limit=250', 5000),
+    fetchTextWithTimeout('https://www.vaibhavjewellers.com/gold-coins.html?product_list_limit=60', 5000),
+  ]);
+
+  let mcxLtp = 0;
+  let mcxClose = 0;
+  const fallbackLogs: ScraperLogEntry[] = [];
+
+  if (buRes.status === 'fulfilled' && buRes.value.status === 200) {
+    const html = buRes.value.text;
+    const stripped = html
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&#x20b9;|&#8377;/gi, '₹')
+      .replace(/\s+/g, ' ');
+
+    const goldMcxMatch = stripped.match(
+      /Gold\s*(?:·|&middot;)?\s*₹\s*per\s*10\s*g\s*India\s*Commodity\s*Exchange\s*₹\s*([0-9,]+)[\s\S]{0,180}?Previous\s*close\s*₹?\s*([0-9,]+)/i
+    );
+    const parsedLtp = parseNumber(goldMcxMatch?.[1]);
+    const parsedClose = parseNumber(goldMcxMatch?.[2]);
+    const json999 = parseNumber(
+      html.match(/"k":"Standard","h":"999"[^}]*"p":\[\d+,(\d+(?:\.\d+)?)/i)?.[1] ??
+        html.match(/"h":"999","f":99\.9,"p":\[\d+,(\d+(?:\.\d+)?)/i)?.[1]
+    );
+
+    if (parsedLtp && parsedLtp > 40000) {
+      mcxLtp = parsedLtp;
+      mcxClose = parsedClose && parsedClose > 40000 ? parsedClose : parsedLtp;
+      fallbackLogs.push({
+        t: now,
+        site: 'bullions.co.in',
+        ok: true,
+        latencyMs: buRes.value.latencyMs,
+        httpStatus: buRes.value.status,
+        msg: `MCX Gold fallback ₹${Math.round(mcxLtp).toLocaleString('en-IN')}/10g`,
+      });
+    } else if (json999 && json999 > 40000) {
+      mcxLtp = json999;
+      mcxClose = json999;
+      fallbackLogs.push({
+        t: now,
+        site: 'bullions.co.in',
+        ok: true,
+        latencyMs: buRes.value.latencyMs,
+        httpStatus: buRes.value.status,
+        msg: `India Gold 999 ₹${Math.round(mcxLtp).toLocaleString('en-IN')}/10g`,
+      });
+    }
+  }
+
+  if (mcxLtp <= 0) {
+    try {
+      const ibjaRes = await fetchTextWithTimeout('https://ibjarates.com/', 4500);
+      if (ibjaRes.status === 200) {
+        const pm = parseNumber(
+          ibjaRes.text.match(/id="lblGold999_PM"[^>]*>([0-9,]+)/i)?.[1]
+        );
+        const am = parseNumber(
+          ibjaRes.text.match(/id="lblGold999_AM"[^>]*>([0-9,]+)/i)?.[1]
+        );
+        if (pm || am) {
+          mcxLtp = pm ?? am ?? 0;
+          mcxClose = am ?? mcxLtp;
+        }
+      }
+    } catch {
+      // handled below
+    }
+  }
+
+  if (mcxLtp <= 0) {
+    throw new Error('Direct MCX Gold benchmark unavailable.');
+  }
+
+  let mcxTicks: McxTick[] = [];
+  if (yfRes.status === 'fulfilled' && yfRes.value.status === 200) {
+    try {
+      const parsed = JSON.parse(yfRes.value.text) as {
+        chart?: {
+          result?: Array<{
+            meta?: { regularMarketPrice?: number };
+            timestamp?: number[];
+            indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+          }>;
+        };
+      };
+      const chart = parsed.chart?.result?.[0];
+      const timestamps = chart?.timestamp ?? [];
+      const closes = chart?.indicators?.quote?.[0]?.close ?? [];
+      const lastYf =
+        chart?.meta?.regularMarketPrice ??
+        closes.filter((v): v is number => typeof v === 'number').at(-1);
+      if (lastYf && lastYf > 0 && timestamps.length > 1) {
+        const scale = mcxLtp / lastYf;
+        const rawTicks: McxTick[] = [];
+        for (let i = 0; i < timestamps.length; i++) {
+          const c = closes[i];
+          if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+            rawTicks.push({ t: timestamps[i] * 1000, p: Math.round(c * scale) });
+          }
+        }
+        if (rawTicks.length > 1) {
+          mcxTicks = rawTicks.slice(-96);
+        }
+      }
+    } catch {
+      // leave empty
+    }
+  }
+
+  const sellerMap: Record<string, BrewclawSeller> = {};
+  const addShopifyBest = (
+    name: string,
+    baseUrl: string,
+    res: PromiseSettledResult<{ status: number; text: string; latencyMs: number }>
+  ) => {
+    if (res.status !== 'fulfilled' || res.value.status !== 200) return;
+    try {
+      const parsed = JSON.parse(res.value.text) as {
+        products?: Array<{
+          title?: string;
+          handle?: string;
+          variants?: Array<{ price?: string }>;
+        }>;
+      };
+      let best: { title: string; handle: string; grams: number; price: number; purity: number; perG: number } | null = null;
+      for (const p of parsed.products ?? []) {
+        const title = p.title ?? '';
+        const handle = p.handle ?? '';
+        if (!/gold/i.test(title) || !/(bar|coin|vedhani)/i.test(title) || !/24k/i.test(title)) {
+          continue;
+        }
+        const wtMatch = title.match(/\b(10|8|5|2|1)\s*(?:gram|gm|g)\b/i);
+        const price = parseNumber(p.variants?.[0]?.price);
+        if (!wtMatch || !price) continue;
+        const grams = Number.parseFloat(wtMatch[1]);
+        const purity = /999\.9/.test(title) ? 0.9999 : /995/.test(title) ? 0.995 : 0.999;
+        if (!isWithinParity(price, grams, purity, mcxLtp)) continue;
+        const perG = price / grams / purity;
+        if (!best || (grams === 10 && best.grams !== 10) || (grams === best.grams && perG < best.perG)) {
+          best = { title, handle, grams, price, purity, perG };
+        }
+      }
+      if (best) {
+        sellerMap[name] = {
+          name,
+          product: best.title,
+          grams: best.grams,
+          purity: best.purity,
+          price: best.price,
+          url: `${baseUrl}/products/${best.handle}`,
+          at: now,
+        };
+        fallbackLogs.push({
+          t: now,
+          site: name,
+          ok: true,
+          latencyMs: res.value.latencyMs,
+          httpStatus: res.value.status,
+          msg: `${best.grams}g 24K ₹${Math.round(best.price).toLocaleString('en-IN')}`,
+        });
+      }
+    } catch {
+      // ignore parse error
+    }
+  };
+
+  addShopifyBest('Bangalore Refinery', 'https://www.bangalorerefinery.com', brplRes);
+  addShopifyBest('Ranka Jewellers', 'https://www.rankajewellers.com', rankaRes);
+
+  if (vaibhavRes.status === 'fulfilled' && vaibhavRes.value.status === 200) {
+    const blocks = vaibhavRes.value.text.split('product-item-info').slice(1);
+    let best: { title: string; url: string; grams: number; price: number; purity: number } | null = null;
+    for (const b of blocks) {
+      const u = b.match(/class="product-item-link"[^>]*href="([^"]+)"[^>]*>\s*([^<]+)/);
+      const p = b.match(/data-price-amount="([0-9.]+)"/);
+      if (!u || !p) continue;
+      const title = u[2].trim();
+      const price = Number.parseFloat(p[1]);
+      if (!/(bar|coin)/i.test(title) || !/24\s*k/i.test(title)) continue;
+      const wtMatch = title.match(/\b(10|8|5|2|1)\s*(?:grams|gram|gms|gm|g)\b/i);
+      if (!wtMatch || !Number.isFinite(price)) continue;
+      const grams = Number.parseFloat(wtMatch[1]);
+      const purity = /999\.9/.test(title) ? 0.9999 : /995/.test(title) ? 0.995 : 0.999;
+      if (!isWithinParity(price, grams, purity, mcxLtp)) continue;
+      if (!best || (grams === 10 && best.grams !== 10) || (grams === best.grams && price < best.price)) {
+        best = { title, url: u[1], grams, price, purity };
+      }
+    }
+    if (best) {
+      sellerMap['Vaibhav Jewellers'] = {
+        name: 'Vaibhav Jewellers',
+        product: best.title,
+        grams: best.grams,
+        purity: best.purity,
+        price: best.price,
+        url: best.url,
+        at: now,
+      };
+    }
+  }
+
+  return {
+    mcx: {
+      ltp: mcxLtp,
+      close: mcxClose,
+      contract: 'MCX Gold Ten (Direct)',
+      at: now,
+      tradedAt: now,
+    },
+    mcxTicks,
+    sellers: sellerMap,
+    log: fallbackLogs,
+    total: Object.keys(sellerMap).length,
   };
 }
 
@@ -1746,18 +2057,50 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
   inFlightPromise = (async () => {
     try {
       let raw: BrewclawPayload;
-      try {
-        const upstream = await fetch('https://gold.brewclaw.com/api/prices', {
-          cache: 'no-store',
-          signal: AbortSignal.timeout(6000),
-        });
-        if (!upstream.ok) {
-          throw new Error(`Upstream status ${upstream.status}`);
-        }
-        raw = (await upstream.json()) as BrewclawPayload;
-      } catch {
-        raw = await fetchGroundedFallback();
-      }
+      let upstreamLog: ScraperLogEntry | null = null;
+      const upstreamStart = Date.now();
+
+      const [upstreamOutcome, globalSpot] = await Promise.all([
+        (async () => {
+          try {
+            const upstream = await fetch('https://gold.brewclaw.com/api/prices', {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(6000),
+            });
+            const latencyMs = Date.now() - upstreamStart;
+            if (!upstream.ok) {
+              throw new Error(`HTTP ${upstream.status}`);
+            }
+            const payload = (await upstream.json()) as BrewclawPayload;
+            upstreamLog = {
+              t: Date.now(),
+              site: 'gold.brewclaw.com',
+              ok: true,
+              latencyMs,
+              httpStatus: upstream.status,
+              msg: `MCX Gold Ten + ${Object.keys(payload.sellers ?? {}).length} 24K feeds synced`,
+            };
+            return payload;
+          } catch (err) {
+            upstreamLog = {
+              t: Date.now(),
+              site: 'gold.brewclaw.com',
+              ok: false,
+              latencyMs: Date.now() - upstreamStart,
+              reason: err instanceof Error ? err.message : 'Upstream error',
+              msg: `Primary MCX feed fallback (${err instanceof Error ? err.message : 'error'})`,
+            };
+            try {
+              return await fetchDirectMcxGoldFallback();
+            } catch {
+              return await fetchGroundedFallback();
+            }
+          }
+        })(),
+        getGlobalSpotSnapshot().catch(() => null),
+      ]);
+
+      raw = upstreamOutcome;
 
       const mcxLtp = raw.mcx?.ltp ?? 0;
       if (mcxLtp > 0) {
@@ -1770,7 +2113,12 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
         }
       }
 
-      const data = buildComparisonFromFeed(raw, otherPuritiesCache);
+      const data = buildComparisonFromFeed(
+        raw,
+        otherPuritiesCache,
+        globalSpot,
+        upstreamLog
+      );
       sellerCache = {
         data,
         expiresAt: Date.now() + CACHE_TTL_MS,

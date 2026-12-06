@@ -9,7 +9,10 @@ function metalSignature(data: SellerComparisonData): string {
     .map((s) => `${s.id}:${s.finalPrice}:${s.updatedAt}`)
     .join('|');
   const latestLog = data.scraperLogs[0]?.t ?? 0;
-  return `${data.mcx.ltp}:${data.mcx.updatedAt}:${data.mcx.ticks.length}:${latestLog}:${data.scraperLogs.length}:${data.otherPuritiesLoaded}:${sellerSig}`;
+  const paritySig = data.globalParity
+    ? `${data.globalParity.comexUsdPerOz}:${data.globalParity.usdInr}`
+    : 'none';
+  return `${data.mcx.ltp}:${data.mcx.updatedAt}:${data.mcx.ticks.length}:${latestLog}:${data.scraperLogs.length}:${data.otherPuritiesLoaded}:${paritySig}:${sellerSig}`;
 }
 
 export async function GET(request: NextRequest) {

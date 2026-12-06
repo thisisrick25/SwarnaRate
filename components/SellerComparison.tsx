@@ -6,14 +6,17 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   Check,
+  Copy,
+  Download,
   ExternalLink,
+  FileJson,
+  Radio,
   Search,
   X,
 } from 'lucide-react';
 import type {
   BullionMetal,
   KaratPurity,
-  McxTick,
   SellerCategory,
   SellerComparisonData,
 } from '@/lib/types';
@@ -23,10 +26,17 @@ import {
   formatSignedINR,
   formatSignedPct,
 } from '@/lib/format';
+import McxInteractiveChart from './McxInteractiveChart';
 
 type KaratFilter = 'All' | KaratPurity;
 type CategoryFilter = 'All' | SellerCategory;
-type SortField = 'normalized' | 'finalPrice' | 'markupPct' | 'name' | 'purityFineness';
+type SortField =
+  | 'normalized'
+  | 'finalPrice'
+  | 'markupPct'
+  | 'breakevenPct'
+  | 'name'
+  | 'purityFineness';
 
 interface SellerComparisonProps {
   data: SellerComparisonData;
@@ -88,76 +98,24 @@ function formatLogTime(timestampMs: number): string {
   }
 }
 
-function McxSparkline({
-  ticks,
-  metal,
-}: {
-  ticks: McxTick[];
-  metal: BullionMetal;
-}) {
-  const strokeColor = metal === 'silver' ? '#64748B' : '#D97706';
-  const gradId = `mcxSparkGrad-${metal}`;
+function downloadFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
-  const pathData = useMemo(() => {
-    if (ticks.length < 2) return null;
-    const width = 360;
-    const height = 68;
-    const padY = 6;
-    let min = ticks[0].p;
-    let max = ticks[0].p;
-    for (const t of ticks) {
-      if (t.p < min) min = t.p;
-      if (t.p > max) max = t.p;
-    }
-    const span = max - min || 1;
-    const points = ticks.map((t, i) => {
-      const x = (i / (ticks.length - 1)) * width;
-      const y = height - padY - ((t.p - min) / span) * (height - padY * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    });
-    const area = `M 0,${height} L ${points.join(' L ')} L ${width},${height} Z`;
-    const line = `M ${points.join(' L ')}`;
-    return { width, height, area, line, min, max };
-  }, [ticks]);
-
-  if (!pathData) {
-    return (
-      <div className="h-[68px] flex items-center text-xs text-slate-400 dark:text-slate-500">
-        Intraday MCX tick stream awaits market session data
-      </div>
-    );
+function escapeCsvCell(value: string | number | undefined | null): string {
+  const str = value === undefined || value === null ? '' : String(value);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
   }
-
-  return (
-    <div className="space-y-1">
-      <svg
-        viewBox={`0 0 ${pathData.width} ${pathData.height}`}
-        className="w-full h-[68px]"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label={`MCX ${metal} intraday tick chart`}
-      >
-        <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={strokeColor} stopOpacity="0.22" />
-            <stop offset="100%" stopColor={strokeColor} stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        <path d={pathData.area} fill={`url(#${gradId})`} />
-        <path
-          d={pathData.line}
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth="2"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-        <span>Session Low: {formatINR(Math.round(pathData.min))}</span>
-        <span>Session High: {formatINR(Math.round(pathData.max))}</span>
-      </div>
-    </div>
-  );
+  return str;
 }
 
 export default function SellerComparison({
@@ -180,7 +138,9 @@ export default function SellerComparison({
   const [sizeFilter, setSizeFilter] = useState<string>('All');
   const [sortField, setSortField] = useState<SortField>('normalized');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  const [logFilter, setLogFilter] = useState<'all' | 'errors'>('all');
+  const [logFilter, setLogFilter] = useState<'all' | 'errors' | 'rejections'>('all');
+  const [showSseBar, setShowSseBar] = useState(false);
+  const [copiedMode, setCopiedMode] = useState<'url' | 'curl' | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => new Date(data.fetchedAt).getTime());
 
   useEffect(() => {
@@ -245,8 +205,29 @@ export default function SellerComparison({
       changePct: data.mcx.changePct,
       ticks,
       subtitle,
+      ratio,
     };
   }, [data.mcx, karatFilter, isSilver]);
+
+  const activeGlobalParity = useMemo(() => {
+    const gp = data.globalParity;
+    if (!gp) return null;
+    const ratio = activeMcx.ratio;
+    const rawInr = Math.round(gp.rawInr * ratio);
+    const landedExGst = Math.round(gp.landedExGst * ratio);
+    const landedInclGst = Math.round(gp.landedInclGst * ratio);
+    const mcxBasisAmount = activeMcx.ltp - landedExGst;
+    const mcxBasisPct =
+      landedExGst > 0 ? Number(((mcxBasisAmount / landedExGst) * 100).toFixed(2)) : 0;
+    return {
+      ...gp,
+      rawInr,
+      landedExGst,
+      landedInclGst,
+      mcxBasisAmount,
+      mcxBasisPct,
+    };
+  }, [data.globalParity, activeMcx.ratio, activeMcx.ltp]);
 
   const summaryStats = useMemo(() => {
     const scoped = [...karatScopeSellers].sort((a, b) =>
@@ -281,6 +262,11 @@ export default function SellerComparison({
   const filteredLogs = useMemo(() => {
     if (logFilter === 'errors') {
       return data.scraperLogs.filter((l) => !l.ok);
+    }
+    if (logFilter === 'rejections') {
+      return data.scraperLogs.filter(
+        (l) => (l.rejectedCount && l.rejectedCount > 0) || Boolean(l.reason)
+      );
     }
     return data.scraperLogs;
   }, [data.scraperLogs, logFilter]);
@@ -375,8 +361,139 @@ export default function SellerComparison({
         'Exchange / Vault',
       ];
 
+  const exportCsv = () => {
+    const headers = [
+      'Rank',
+      'Seller',
+      'Category',
+      'Karat',
+      'Product',
+      'Weight_g',
+      'Fineness',
+      'Final_Price_INR',
+      'MCX_Value_INR',
+      'Markup_INR',
+      'Markup_Pct',
+      'GST_3Pct_INR',
+      `Per_${data.benchmarkUnitLabel}_${activeNormalizedLabel}_INR`,
+      'vs_Lowest_INR',
+      'Breakeven_vs_MCX_Pct',
+      'Bid_Ask_Spread_Pct',
+      'Sell_Back_Per_g_INR',
+      'URL',
+      'Updated_IST',
+    ];
+    const lines = [headers.join(',')];
+    filteredSellers.forEach((row, idx) => {
+      const norm = getNormalizedPrice(row);
+      const delta = norm - activeBaseline;
+      lines.push(
+        [
+          idx + 1,
+          row.name,
+          row.category,
+          row.karat,
+          row.product,
+          row.grams,
+          row.purityLabel,
+          row.finalPrice,
+          row.goldValueAtMcx,
+          row.markupAmount,
+          row.markupPct,
+          row.gstAmount,
+          norm,
+          delta,
+          row.breakevenPct,
+          row.bidAskSpreadPct ?? '',
+          row.sellBackPerGram ?? '',
+          row.url,
+          formatISTTime(new Date(row.updatedAt).toISOString()),
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    downloadFile(
+      `swarnarate-${data.metal}-${karatFilter.toLowerCase()}-${stamp}.csv`,
+      '\uFEFF' + lines.join('\n'),
+      'text/csv;charset=utf-8;'
+    );
+  };
+
+  const exportJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      metal: data.metal,
+      purityScope: karatFilter,
+      normalizedUnit: `${data.benchmarkUnitLabel} (${activeNormalizedLabel})`,
+      sseStreamEndpoint: '/api/gold/stream',
+      mcxBenchmark: {
+        contract: data.mcx.contract,
+        ltp: activeMcx.ltp,
+        prevClose: activeMcx.close,
+        change: activeMcx.change,
+        changePct: activeMcx.changePct,
+      },
+      globalParity: activeGlobalParity,
+      scraperStats: data.scraperStats ?? null,
+      sellers: filteredSellers.map((row, idx) => {
+        const norm = getNormalizedPrice(row);
+        return {
+          rank: idx + 1,
+          id: row.id,
+          name: row.name,
+          category: row.category,
+          karat: row.karat,
+          product: row.product,
+          grams: row.grams,
+          purityFineness: row.purityFineness,
+          purityLabel: row.purityLabel,
+          finalPriceInr: row.finalPrice,
+          mcxValueInr: row.goldValueAtMcx,
+          markupAmountInr: row.markupAmount,
+          markupPct: row.markupPct,
+          gst3PctInr: row.gstAmount,
+          normalizedPerUnitInr: norm,
+          vsLowestInr: norm - activeBaseline,
+          breakevenVsMcxPct: row.breakevenPct,
+          bidAskSpreadPct: row.bidAskSpreadPct ?? null,
+          sellBackPerGramInr: row.sellBackPerGram ?? null,
+          url: row.url,
+          updatedAt: new Date(row.updatedAt).toISOString(),
+        };
+      }),
+    };
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    downloadFile(
+      `swarnarate-${data.metal}-${karatFilter.toLowerCase()}-${stamp}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8;'
+    );
+  };
+
+  const copySseSnippet = async (mode: 'url' | 'curl') => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const endpoint = `${origin}/api/gold/stream`;
+    const text =
+      mode === 'url'
+        ? endpoint
+        : `curl -N -H "Accept: text/event-stream" "${endpoint}"`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
+      setTimeout(() => setCopiedMode((prev) => (prev === mode ? null : prev)), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted frames
+    }
+  };
+
   const isMcxPositive = activeMcx.change >= 0;
   const errorCount = data.scraperLogs.filter((l) => !l.ok).length;
+  const rejectionCount = data.scraperLogs.filter(
+    (l) => (l.rejectedCount && l.rejectedCount > 0) || Boolean(l.reason)
+  ).length;
   const waitingForOtherPurities =
     !isSilver &&
     karatFilter !== '24K' &&
@@ -448,9 +565,9 @@ export default function SellerComparison({
 
       {/* MCX Benchmark Overview Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          {/* Left: MCX Live Exchange Price + Purity Parities + Summary Stats */}
-          <div className="lg:col-span-7 flex flex-col justify-between gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: MCX Live Exchange Price + Purity Parities + Global Landed Parity + Summary Stats */}
+          <div className="lg:col-span-6 flex flex-col justify-between gap-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -563,6 +680,54 @@ export default function SellerComparison({
               )}
             </div>
 
+            {/* Global Spot (COMEX) vs MCX Landed Import Parity */}
+            {activeGlobalParity && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  <span>
+                    COMEX {activeGlobalParity.symbol} ${activeGlobalParity.comexUsdPerOz.toFixed(2)}/oz
+                    {' · '}USD/INR ₹{activeGlobalParity.usdInr.toFixed(2)}
+                  </span>
+                  <span>
+                    +{activeGlobalParity.dutyPct}% Duty (ex-GST)
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-3 pt-0.5">
+                  <div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      Landed (ex-GST)
+                    </p>
+                    <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {formatINR(activeGlobalParity.landedExGst)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      Landed (+3% GST)
+                    </p>
+                    <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {formatINR(activeGlobalParity.landedInclGst)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      MCX Domestic Basis
+                    </p>
+                    <p
+                      className={`mt-0.5 font-mono font-semibold tabular-nums ${
+                        activeGlobalParity.mcxBasisAmount >= 0
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatSignedINR(activeGlobalParity.mcxBasisAmount)} (
+                      {formatSignedPct(activeGlobalParity.mcxBasisPct)})
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-3 text-xs">
               <div>
                 <p className="text-slate-500 dark:text-slate-400">
@@ -601,17 +766,21 @@ export default function SellerComparison({
             </div>
           </div>
 
-          {/* Right: MCX Intraday Tick Sparkline */}
-          <div className="lg:col-span-5 pt-4 lg:pt-0 lg:pl-6 border-t lg:border-t-0 lg:border-l border-slate-100 dark:border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span className="font-medium text-slate-700 dark:text-slate-300">
-                MCX Intraday Trend ({activeMcx.subtitle})
-              </span>
-              <span className="font-mono text-[11px] tabular-nums">
-                {activeMcx.ticks.length} ticks
-              </span>
-            </div>
-            <McxSparkline ticks={activeMcx.ticks} metal={data.metal} />
+          {/* Right: Interactive Crosshair MCX Chart + Seller Spread Overlay */}
+          <div className="lg:col-span-6 pt-4 lg:pt-0 lg:pl-6 border-t lg:border-t-0 lg:border-l border-slate-100 dark:border-slate-800">
+            <McxInteractiveChart
+              ticks={activeMcx.ticks}
+              prevClose={activeMcx.close}
+              lowestSellerAsk={
+                summaryStats.lowestOverall
+                  ? getNormalizedPrice(summaryStats.lowestOverall)
+                  : null
+              }
+              lowestSellerName={summaryStats.lowestOverall?.name ?? null}
+              metal={data.metal}
+              subtitle={activeMcx.subtitle}
+              unitLabel={data.benchmarkUnitLabel}
+            />
           </div>
         </div>
       </div>
@@ -620,8 +789,8 @@ export default function SellerComparison({
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-          {/* Row 1: Search + Result Count */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          {/* Row 1: Search + Export & Live Stream Actions */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div className="relative flex-1 max-w-md">
               <Search
                 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -641,10 +810,87 @@ export default function SellerComparison({
               />
             </div>
 
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              Showing {filteredSellers.length} of {karatScopeSellers.length} listings
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mr-1">
+                {filteredSellers.length} of {karatScopeSellers.length} listings
+              </span>
+
+              <button
+                type="button"
+                onClick={exportCsv}
+                disabled={filteredSellers.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Export CSV
+              </button>
+
+              <button
+                type="button"
+                onClick={exportJson}
+                disabled={filteredSellers.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5" aria-hidden="true" />
+                Export JSON
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSseBar((v) => !v)}
+                aria-expanded={showSseBar}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showSseBar
+                    ? 'border-amber-600/50 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                SSE Feed
+              </button>
+            </div>
           </div>
+
+          {/* Expandable Live SSE Stream Details Strip */}
+          {showSseBar && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-slate-600 dark:text-slate-300">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  GET /api/gold/stream
+                </span>
+                <span aria-hidden="true" className="text-slate-400">
+                  ·
+                </span>
+                <span>text/event-stream (5s snapshot ticks for Gold &amp; Silver)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copySseSnippet('url')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  {copiedMode === 'url' ? (
+                    <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  {copiedMode === 'url' ? 'Copied URL' : 'Copy URL'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copySseSnippet('curl')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  {copiedMode === 'curl' ? (
+                    <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  {copiedMode === 'curl' ? 'Copied curl' : 'Copy curl'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Row 2: Channel, Fineness (for 24K Gold), & Weight Filters */}
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -783,6 +1029,16 @@ export default function SellerComparison({
                   <th className="py-3 px-4 text-right">
                     <button
                       type="button"
+                      onClick={() => toggleSort('breakevenPct')}
+                      className="inline-flex items-center justify-end gap-1 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Breakeven
+                      <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th className="py-3 px-4 text-right">
+                    <button
+                      type="button"
                       onClick={() => toggleSort('normalized')}
                       className="inline-flex items-center justify-end gap-1 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
                     >
@@ -872,6 +1128,21 @@ export default function SellerComparison({
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-slate-600 dark:text-slate-400 tabular-nums">
                         {formatINR(row.gstAmount)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <p className="text-slate-900 dark:text-slate-100">
+                          {row.breakevenPct >= 0 ? '+' : ''}
+                          {row.breakevenPct.toFixed(1)}%
+                        </p>
+                        {typeof row.bidAskSpreadPct === 'number' ? (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Bid-Ask {row.bidAskSpreadPct.toFixed(1)}%
+                          </p>
+                        ) : (
+                          <p className="text-xs text-slate-400 dark:text-slate-500">
+                            incl. 3% GST
+                          </p>
+                        )}
                       </td>
                       <td
                         className={`py-3 px-4 text-right font-mono font-semibold tabular-nums transition-colors duration-300 ${
@@ -969,17 +1240,19 @@ export default function SellerComparison({
         </div>
       </div>
 
-      {/* Live Scraper Log */}
+      {/* Live Scraper Log & Pipeline Telemetry */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 flex flex-col justify-between gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div>
+          <div className="space-y-0.5">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Live Scraper Log
+              Live Scraper Log &amp; Pipeline Telemetry
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              {isSilver
-                ? `${data.sellers.length} Silver listings (999/925) · ${errorCount} recent HTTP errors`
-                : `${data.sellers.length} Gold listings across 24K/22K/18K/14K · ${errorCount} recent HTTP errors`}
+              {data.scraperStats
+                ? `Success ${data.scraperStats.successRatePct}% (${data.scraperStats.successCount}/${data.scraperStats.totalRequests}) · Avg Latency ${data.scraperStats.avgLatencyMs !== null ? `${data.scraperStats.avgLatencyMs}ms` : '—'} · Cache TTL ${data.scraperStats.cacheTtlSec}s · ${data.scraperStats.rejectedTotal} parity rejections`
+                : isSilver
+                  ? `${data.sellers.length} Silver listings (999/925) · ${errorCount} recent HTTP errors`
+                  : `${data.sellers.length} Gold listings across 24K/22K/18K/14K · ${errorCount} recent HTTP errors`}
             </p>
           </div>
 
@@ -1010,6 +1283,17 @@ export default function SellerComparison({
             >
               Errors ({errorCount})
             </button>
+            <button
+              type="button"
+              onClick={() => setLogFilter('rejections')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                logFilter === 'rejections'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Diagnostics ({rejectionCount})
+            </button>
           </div>
         </div>
 
@@ -1021,7 +1305,7 @@ export default function SellerComparison({
             filteredLogs.map((entry, i) => (
               <div
                 key={`${entry.t}-${entry.site}-${i}`}
-                className="flex items-start gap-2.5 py-0.5 leading-snug"
+                className="flex flex-wrap sm:flex-nowrap items-start gap-2.5 py-0.5 leading-snug"
               >
                 <span className="text-slate-400 dark:text-slate-500 shrink-0">
                   {formatLogTime(entry.t)}
@@ -1044,14 +1328,25 @@ export default function SellerComparison({
                 <span className="text-slate-800 dark:text-slate-200 font-medium shrink-0">
                   {entry.site}
                 </span>
+                {(entry.httpStatus !== undefined || entry.latencyMs !== undefined) && (
+                  <span className="text-slate-400 dark:text-slate-500 shrink-0">
+                    {[
+                      entry.httpStatus ? `HTTP ${entry.httpStatus}` : null,
+                      entry.latencyMs !== undefined ? `${entry.latencyMs}ms` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
                 <span className="text-slate-500 dark:text-slate-400 break-words min-w-0">
                   {entry.msg}
+                  {entry.reason ? ` · ${entry.reason}` : ''}
                 </span>
               </div>
             ))
           ) : (
             <div className="h-full flex items-center justify-center text-slate-400 dark:text-slate-500">
-              No scraper errors recorded in this window.
+              No scraper entries recorded for this filter.
             </div>
           )}
         </div>
