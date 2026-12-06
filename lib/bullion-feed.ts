@@ -1,5 +1,3 @@
-import { ThinkingLevel } from '@google/genai';
-import { getGeminiClient } from '@/lib/gemini';
 import {
   computeLandedParity,
   getGlobalSpotSnapshot,
@@ -1963,88 +1961,6 @@ async function fetchDirectMcxGoldFallback(): Promise<BrewclawPayload> {
   };
 }
 
-async function fetchGroundedFallback(): Promise<BrewclawPayload> {
-  const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Search for today's live MCX Gold futures price per 10g in India AND today's live listed 24K gold coin/bar prices (including GST) across major Indian sellers: MMTC-PAMP (10g 999.9 bar), Tanishq (10g 24K coin), CoinBazaar RSBL (10g 999 bar), Augmont (10g digital gold incl 3% GST), Bangalore Refinery (10g 999.9 bar), BlueStone (10g 24K 995 coin), Kalyan Jewellers Candere (10g 24K coin), PN Gadgil (10g 24K 995 coin), Joyalukkas (10g 24K coin), Senco Gold (10g 24K coin).
-Return ONLY valid JSON:
-{
-  "mcxLtp": number,
-  "mcxClose": number,
-  "contract": "MCX Gold Ten",
-  "sellers": [
-    {
-      "name": "string",
-      "product": "string",
-      "grams": number,
-      "purity": number,
-      "price": number,
-      "url": "https://...",
-      "digital": boolean
-    }
-  ]
-}`,
-    config: {
-      tools: [{ googleSearch: {} }],
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
-  });
-
-  const text = response.text ?? '';
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) {
-    throw new Error('Unable to extract seller prices from search fallback.');
-  }
-  const parsed = JSON.parse(match[0]) as {
-    mcxLtp?: number;
-    mcxClose?: number;
-    contract?: string;
-    sellers?: BrewclawSeller[];
-  };
-  const now = Date.now();
-  const sellerMap: Record<string, BrewclawSeller> = {};
-  const fallbackLogs: ScraperLogEntry[] = [
-    {
-      t: now,
-      site: 'Google Search Grounding',
-      ok: true,
-      msg: `Fallback market read · MCX ₹${Math.round(parsed.mcxLtp || 0).toLocaleString('en-IN')}/10g`,
-    },
-  ];
-
-  for (const s of parsed.sellers ?? []) {
-    if (s?.name && Number.isFinite(s.price) && s.price > 0) {
-      sellerMap[s.name] = {
-        ...s,
-        grams: s.grams || 10,
-        purity: s.purity || 0.999,
-        at: now,
-      };
-      fallbackLogs.push({
-        t: now,
-        site: s.name,
-        ok: true,
-        msg: `${s.product} ₹${Math.round(s.price).toLocaleString('en-IN')}`,
-      });
-    }
-  }
-
-  return {
-    mcx: {
-      ltp: parsed.mcxLtp || 0,
-      close: parsed.mcxClose || parsed.mcxLtp || 0,
-      contract: parsed.contract || 'MCX Gold Futures',
-      at: now,
-      tradedAt: now,
-    },
-    mcxTicks: [],
-    sellers: sellerMap,
-    log: fallbackLogs,
-    total: Object.keys(sellerMap).length,
-  };
-}
-
 export async function getLiveSellerData(force = false): Promise<SellerComparisonData> {
   if (!force && sellerCache && Date.now() < sellerCache.expiresAt) {
     return sellerCache.data;
@@ -2090,11 +2006,7 @@ export async function getLiveSellerData(force = false): Promise<SellerComparison
               reason: err instanceof Error ? err.message : 'Upstream error',
               msg: `Primary MCX feed fallback (${err instanceof Error ? err.message : 'error'})`,
             };
-            try {
-              return await fetchDirectMcxGoldFallback();
-            } catch {
-              return await fetchGroundedFallback();
-            }
+            return await fetchDirectMcxGoldFallback();
           }
         })(),
         getGlobalSpotSnapshot().catch(() => null),

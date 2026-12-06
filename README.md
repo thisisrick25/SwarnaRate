@@ -45,7 +45,6 @@ SwarnaRate is a live market intelligence and seller comparison terminal for phys
 │   ├── silver-feed.ts             # Silver MCX benchmark, 999/925 scrapers, intraday tick scaling
 │   ├── global-parity.ts           # Yahoo Finance GC=F, SI=F, USDINR=X fetcher & duty/GST parity math
 │   ├── scraper-telemetry.ts       # Pipeline success rate, latency, and rejection aggregator
-│   ├── gemini.ts                  # Server-side @google/genai client for grounded fallback
 │   ├── format.ts                  # INR currency, signed delta, and Asia/Kolkata IST formatters
 │   ├── types.ts                   # Shared TypeScript interfaces for quotes, parity, and telemetry
 │   └── utils.ts                   # Utility helpers
@@ -58,7 +57,6 @@ flowchart LR
         MCX["MCX Feed\n(brewclaw / bullions.co.in / IBJA)"]
         RETAIL["Direct Indian Scrapers\n(Refineries, Jewellers, Benchmarks)"]
         YF["Yahoo Finance\n(GC=F, SI=F, USDINR=X)"]
-        GEMINI["Gemini Search Grounding\n(@google/genai Fallback)"]
     end
 
     subgraph Server["Next.js Server Pipeline (lib/)"]
@@ -81,7 +79,6 @@ flowchart LR
 
     MCX --> GOLD
     RETAIL --> GOLD
-    GEMINI -. "Last-resort fallback" .-> GOLD
     MCX --> SILVER
     RETAIL --> SILVER
     YF --> PARITY
@@ -147,9 +144,8 @@ Rejected SKUs are excluded from pricing and logged with diagnostic counts in the
 
 - **Gold Primary + Direct Fallback (`lib/bullion-feed.ts`):**
   1. Primary MCX Gold Ten + 24K retail/digital aggregator feed (`gold.brewclaw.com/api/prices`, `4.5s` snapshot cache).
-  2. Automatic direct-scraper fallback (`bullions.co.in` MCX Gold + `ibjarates.com` + `GC=F` 5-day/15-min intraday ticks + direct Shopify/Magento 24K coin/bar scrapers) if the primary aggregator is unavailable.
-  3. Server-side Gemini Search Grounding fallback (`fetchGroundedFallback`) as last-resort recovery.
-  4. Concurrent background scrapers (`60s` cache TTL) across Indian jewellers, refineries, and benchmarks (Bangalore Refinery, Ranka Jewellers, Senco Gold, Vaibhav Jewellers, Khazana, PC Chandra, Thangamayil, CaratLane, IBJA, Goodreturns, Groww, LiveMint, Bullions.co.in, GoldRate24).
+  2. Automatic direct-scraper fallback (`bullions.co.in` MCX Gold + `ibjarates.com` + `GC=F` 5-day/15-min intraday ticks + direct Shopify/Magento 24K coin/bar scrapers) if the primary aggregator is unavailable — zero API keys required.
+  3. Concurrent background scrapers (`60s` cache TTL) across Indian jewellers, refineries, and benchmarks (Bangalore Refinery, Ranka Jewellers, Senco Gold, Vaibhav Jewellers, Khazana, PC Chandra, Thangamayil, CaratLane, IBJA, Goodreturns, Groww, LiveMint, Bullions.co.in, GoldRate24).
 - **Silver (`lib/silver-feed.ts`):**
   - Live MCX Silver benchmark & spot quotes via `bullions.co.in` (with `ibjarates.com` fallback), scaled `SI=F` 5-day/15-min intraday ticks, and concurrent direct scrapers (Bangalore Refinery, PN Gadgil, Vaibhav Jewellers, GIVA, Gujarat Gold Centre, IBJA, Goodreturns, Groww, LiveMint).
 
@@ -197,19 +193,13 @@ curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/gold/stream"
    npm install
    ```
 
-2. **Configure environment variables (optional unless using the Gemini grounded fallback):**
-   Copy `.env.example` to `.env.local` and set `GEMINI_API_KEY`:
-   ```env
-   GEMINI_API_KEY="your_gemini_api_key"
-   ```
-
-3. **Run the development server (port `3000`):**
+2. **Run the development server (port `3000`):**
    ```bash
    npm run dev
    ```
-   Open [http://localhost:3000](http://localhost:3000).
+   No third-party API keys or secrets are required — open [http://localhost:3000](http://localhost:3000).
 
-4. **Build & lint for production:**
+3. **Build & lint for production:**
    ```bash
    npm run lint
    npm run build
@@ -223,4 +213,3 @@ curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/gold/stream"
 - **Framework:** Next.js 15 (App Router, API Routes, Server Components)
 - **Language & Runtime:** TypeScript 5.9, React 19, Node.js
 - **Styling & Motion:** Tailwind CSS v4, `motion/react`, `lucide-react`
-- **AI Grounding Fallback:** `@google/genai` (server-side only via `process.env.GEMINI_API_KEY`)
