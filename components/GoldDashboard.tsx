@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Moon, Sun } from 'lucide-react';
+import { AlertCircle, ExternalLink, Github, Globe, Moon, Sun } from 'lucide-react';
 import type { BullionMarketSnapshot, BullionMetal } from '@/lib/types';
 import SellerComparison from './SellerComparison';
 
@@ -282,12 +282,34 @@ export default function GoldDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {istClock && (
-              <span className="hidden sm:inline font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+              <span className="hidden sm:inline font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap mr-1">
                 {istClock}
               </span>
             )}
+            <a
+              href="https://github.com/thisisrick25/SwarnaRate"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="View SwarnaRate source on GitHub"
+              title="GitHub Repository"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Github className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">GitHub</span>
+            </a>
+            <a
+              href="https://swapnaneel.me/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Visit swapnaneel.me"
+              title="swapnaneel.me"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">swapnaneel.me</span>
+            </a>
             <button
               type="button"
               onClick={toggleTheme}
@@ -352,6 +374,39 @@ export default function GoldDashboard() {
           </motion.div>
         ) : null}
       </main>
+
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            SwarnaRate · Real-Time India Gold &amp; Silver Bullion Parity Terminal
+          </span>
+          <div className="flex items-center gap-4">
+            <a
+              href="https://github.com/thisisrick25/SwarnaRate"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <Github className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>GitHub</span>
+              <ExternalLink className="w-3 h-3 opacity-70" aria-hidden="true" />
+            </a>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+              /
+            </span>
+            <a
+              href="https://swapnaneel.me/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>swapnaneel.me</span>
+              <ExternalLink className="w-3 h-3 opacity-70" aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

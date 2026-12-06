@@ -2,6 +2,9 @@
 
 SwarnaRate is a live market intelligence and seller comparison terminal for physical, vaulted, and digital Gold and Silver bullion in India. It benchmarks real-time **MCX futures** and **global COMEX import landed parity** against live retail, refinery, and exchange-settled quotes normalized by exact weight and fineness.
 
+- **Repository:** [github.com/thisisrick25/SwarnaRate](https://github.com/thisisrick25/SwarnaRate)
+- **Creator:** [swapnaneel.me](https://swapnaneel.me/)
+
 ---
 
 ## Key Features
@@ -187,8 +190,10 @@ curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/gold/stream"
 
 ### Installation & Local Development
 
-1. **Install dependencies:**
+1. **Clone & install dependencies:**
    ```bash
+   git clone https://github.com/thisisrick25/SwarnaRate.git
+   cd SwarnaRate
    npm install
    ```
 
@@ -212,3 +217,10 @@ curl -N -H "Accept: text/event-stream" "http://localhost:3000/api/gold/stream"
 - **Framework:** Next.js 15 (App Router, API Routes, Server Components)
 - **Language & Runtime:** TypeScript 5.9, React 19, Node.js
 - **Styling & Motion:** Tailwind CSS v4, `motion/react`, `lucide-react`
+
+---
+
+## Links
+
+- **GitHub:** [https://github.com/thisisrick25/SwarnaRate](https://github.com/thisisrick25/SwarnaRate)
+- **Website:** [https://swapnaneel.me/](https://swapnaneel.me/)
