@@ -52,6 +52,58 @@ SwarnaRate is a live market intelligence and seller comparison terminal for phys
 └── package.json
 ```
 
+```mermaid
+flowchart LR
+    subgraph Upstream["Upstream Market & Retail Sources"]
+        MCX["MCX Feed\n(brewclaw / bullions.co.in / IBJA)"]
+        RETAIL["Direct Indian Scrapers\n(Refineries, Jewellers, Benchmarks)"]
+        YF["Yahoo Finance\n(GC=F, SI=F, USDINR=X)"]
+        GEMINI["Gemini Search Grounding\n(@google/genai Fallback)"]
+    end
+
+    subgraph Server["Next.js Server Pipeline (lib/)"]
+        GOLD["bullion-feed.ts\n4.5s Snapshot + 60s Scrapers\n+ Parity Sanity Filter"]
+        SILVER["silver-feed.ts\n4.5s Snapshot + 60s Scrapers\n+ Scaled 5d/15m Ticks"]
+        PARITY["global-parity.ts\n15s TTL Cache\n6% Duty + 3% GST Landed Parity"]
+        TELEM["scraper-telemetry.ts\nHTTP Status, Latency ms & Rejections"]
+    end
+
+    subgraph API["Next.js App Router API"]
+        SSE["GET /api/gold/stream\n5s Signature-Diffed SSE"]
+        REST["GET /api/gold/sellers\nOn-Demand JSON Snapshot"]
+    end
+
+    subgraph Client["React 19 Client Terminal"]
+        DASH["GoldDashboard.tsx\nEventSource + Flash States + Metal Switch"]
+        COMP["SellerComparison.tsx\nPurity Tabs, Landed Parity, Breakeven Table,\nTelemetry Logs, CSV/JSON Export"]
+        CHART["McxInteractiveChart.tsx\nSVG Crosshair, Prev/Mean Refs & Ask Spread"]
+    end
+
+    MCX --> GOLD
+    RETAIL --> GOLD
+    GEMINI -. "Last-resort fallback" .-> GOLD
+    MCX --> SILVER
+    RETAIL --> SILVER
+    YF --> PARITY
+    YF -->|"5d/15m session ticks"| GOLD
+    YF -->|"5d/15m session ticks"| SILVER
+
+    PARITY --> GOLD
+    PARITY --> SILVER
+    TELEM --> GOLD
+    TELEM --> SILVER
+
+    GOLD --> SSE
+    SILVER --> SSE
+    GOLD --> REST
+    SILVER --> REST
+
+    SSE -->|"event: snapshot / keepalive"| DASH
+    REST -. "Fallback / Force Sync" .-> DASH
+    DASH --> COMP
+    COMP --> CHART
+```
+
 ---
 
 ## Normalization & Quantitative Methodology
